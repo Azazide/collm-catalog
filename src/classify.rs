@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! What a model can do, for the app to filter and sort by: `vision`, `audio`, `video`, `tools`, `code`,
-//! `agent`.
+//! `agent`, `uncensored`.
 //!
 //! Every verdict comes from something checkable in the repository, never from a guess about quality:
 //!
@@ -23,6 +23,11 @@
 //!   ("converted to MLX with mlx-lm") says nothing of what the model is for, and the maker's does
 //!   ([`MakerClaims`]). A fine-tune or a merge is another model and does not inherit the claim.
 //!
+//! - `uncensored`: its refusals were taken out (abliteration, heretic) or it is offered as answering
+//!   without them: a whole word of its name or of the model it was made from (`uncensored`,
+//!   `abliterated`, `heretic`, `decensored`), or a tag. A quantization of such a model is the same model and
+//!   carries it through its `base_model:` tag; so does a fine-tune of one.
+//!
 //! "Agent and coding" is both flags at once; "chat" is every model, so it has no flag.
 
 pub const VISION: &str = "vision";
@@ -31,6 +36,7 @@ pub const VIDEO: &str = "video";
 pub const TOOLS: &str = "tools";
 pub const CODE: &str = "code";
 pub const AGENT: &str = "agent";
+pub const UNCENSORED: &str = "uncensored";
 
 use crate::hf::Hf;
 use std::cell::RefCell;
@@ -74,6 +80,8 @@ const VIDEO_TAGS: &[&str] = &["video", "video-text-to-text", "omni"];
 const VIDEO_PIPELINES: &[&str] = &["video-text-to-text"];
 const VIDEO_WORDS: &[&str] = &["video", "omni"];
 const AGENT_WORDS: &[&str] = &["agent", "agents", "agentic"];
+const UNCENSORED_WORDS: &[&str] = &["uncensored", "abliterated", "abliteration", "heretic", "decensored"];
+const UNCENSORED_TAGS: &[&str] = &["uncensored", "abliterated", "abliteration", "heretic", "decensored"];
 /// Whether a chat template (Jinja) takes a list of tools: `tools` as a whole word inside a `{{ … }}` or
 /// `{% … %}`, where a template uses it. The word in a comment (`{# … #}`) or in the plain text between
 /// (a template that says it does not support tools) is no use of it.
@@ -252,6 +260,10 @@ pub fn capabilities(signals: &Signals) -> Vec<String> {
         found.push(AGENT);
     }
 
+    if has_tag(signals.tags, UNCENSORED_TAGS) || names.iter().any(|w| UNCENSORED_WORDS.contains(&w.as_str())) {
+        found.push(UNCENSORED);
+    }
+
     found.sort_unstable();
     found.dedup();
     found.into_iter().map(str::to_string).collect()
@@ -292,6 +304,24 @@ mod tests {
             readme,
             maker_says_agent: false,
         })
+    }
+
+    #[test]
+    fn uncensored_is_read_from_whole_words_of_the_names_and_from_tags() {
+        for id in [
+            "mlx-community/Josiefied-Qwen3-8B-abliterated-v1-4bit",
+            "o/Qwen3.5-9B-Claude-HERETIC-UNCENSORED-MLX-mxfp8",
+            "o/gemma-4-26B-A4B-it-uncensored-heretic-ara-MLX-8bit",
+            "o/Llama-3-8B-Decensored-GGUF",
+        ] {
+            assert_eq!(of(id, &[], Some(false), false, None), [UNCENSORED], "{id}");
+        }
+        assert_eq!(of("o/m", &tags(&["Abliterated"]), Some(false), false, None), [UNCENSORED]);
+        let quantized = tags(&["base_model:huihui-ai/Huihui-Qwen3-8B-abliterated-v2"]);
+        assert_eq!(of("conv/Qwen3-8B-4bit", &quantized, Some(false), false, None), [UNCENSORED]);
+        for id in ["o/Censored-Words-8B", "o/Hereticus-7B", "o/Uncensoredness-7B", "o/Sabliterated-3B"] {
+            assert!(of(id, &[], Some(false), false, None).is_empty(), "{id}");
+        }
     }
 
     #[test]
