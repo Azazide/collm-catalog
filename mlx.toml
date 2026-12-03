@@ -65,6 +65,13 @@ pinned = [
   "pipenetwork/Inkling-2-Mini-MLX-8bit",
   "junafinity/Inkling-2-Mini-Uncensored-MLX-oQ8",
   "orcarouter/Inkling-2-Mini-abliterated-MLX",
+  # Ornith 1.5 9B builds below the download cut (the owner, 2026-12-03): the MTPLX one (an MTP head beside the weights) and
+  # the oQe mixed quantizations. The official MLX builds and the 35B-A3B ones are listed by their downloads.
+  "wang-yang/Ornith-1.5-9B-MTPLX-4bit",
+  "scottlowry/Ornith-1.5-9B-oQ4e-mtp",
+  "scottlowry/Ornith-1.5-9B-oQ5e-mtp",
+  "scottlowry/Ornith-1.5-9B-oQ6e-mtp",
+  "scottlowry/Ornith-1.5-9B-oQ8e-mtp",
 ]
 
 # Owners whose repositories are never listed.
