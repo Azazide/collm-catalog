@@ -26,7 +26,7 @@ pub const FORMAT: u32 = 1;
 pub const ENGINE: &str = "mlx";
 /// The version of the rules an entry was made under (see `model::RULES`); a change reads every
 /// repository again.
-pub const RULES: u32 = 6;
+pub const RULES: u32 = 7;
 
 /// Whether a README's first statement is only what a conversion tool or a quantizer's card writes about every model it
 /// makes ("… was converted to MLX format from … using mlx-lm", "Model creator: … Original model: …"): it says nothing
