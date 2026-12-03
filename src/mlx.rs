@@ -928,6 +928,7 @@ fn process(
                     has_projector: false,
                     readme: readme.as_deref(),
                     maker_says_agent: tools && claims.says_agent(hf, &repo.tags),
+                    experts: Some(classify::config_has_experts(&config)),
                 });
                 if vision {
                     found.push(classify::VISION.to_string());

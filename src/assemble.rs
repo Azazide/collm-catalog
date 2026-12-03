@@ -281,6 +281,9 @@ fn process(
     .filter(|text| !text.is_empty())
     .or_else(|| note.clone())
     .unwrap_or_default();
+    // The architecture GGUF metadata named, when it was the model's (a projector's says nothing of it): a mixture of experts by
+    // it, else by the name (`classify::capabilities`).
+    let experts = (!architecture.is_empty() && classify::architecture_is_moe(&architecture)).then_some(true);
     Ok(Outcome::Fetched {
         model: Model {
             model_name: detail.id.clone(),
@@ -308,6 +311,7 @@ fn process(
                 has_projector: !found.mmproj.is_empty(),
                 readme: readme.as_deref(),
                 maker_says_agent: tools != Some(false) && claims.says_agent(hf, &detail.tags),
+                experts,
             }),
             readme: readme
                 .map(|_| {

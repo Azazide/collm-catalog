@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! What a model can do, for the app to filter and sort by: `vision`, `audio`, `video`, `tools`, `code`,
-//! `agent`, `uncensored`.
+//! `agent`, `uncensored`, `moe`.
 //!
 //! Every verdict comes from something checkable in the repository, never from a guess about quality:
 //!
@@ -28,6 +28,11 @@
 //!   `abliterated`, `heretic`, `decensored`), or a tag. A quantization of such a model is the same model and
 //!   carries it through its `base_model:` tag; so does a fine-tune of one.
 //!
+//! - `moe`: a mixture of experts, which reads only a few of its experts for each token and so writes much faster than a
+//!   dense model of its size. Its configuration says so when it is known (an MLX folder's `config.json`: more than one
+//!   expert; a GGUF file's architecture: `qwen3moe`, `gpt-oss`, …); else a whole word of its name or of the model it was made
+//!   from (`moe`, `mixtral`, an active size such as `A3B`, `gpt-oss`), or a tag (`moe`, `mixture-of-experts`).
+//!
 //! "Agent and coding" is both flags at once; "chat" is every model, so it has no flag.
 
 pub const VISION: &str = "vision";
@@ -37,6 +42,7 @@ pub const TOOLS: &str = "tools";
 pub const CODE: &str = "code";
 pub const AGENT: &str = "agent";
 pub const UNCENSORED: &str = "uncensored";
+pub const MOE: &str = "moe";
 
 use crate::hf::Hf;
 use std::cell::RefCell;
@@ -82,6 +88,35 @@ const VIDEO_WORDS: &[&str] = &["video", "omni"];
 const AGENT_WORDS: &[&str] = &["agent", "agents", "agentic"];
 const UNCENSORED_WORDS: &[&str] = &["uncensored", "abliterated", "abliteration", "heretic", "decensored"];
 const UNCENSORED_TAGS: &[&str] = &["uncensored", "abliterated", "abliteration", "heretic", "decensored"];
+const MOE_TAGS: &[&str] = &["moe", "mixture-of-experts", "mixture_of_experts"];
+const MOE_WORDS: &[&str] = &["moe", "mixtral", "olmoe", "phimoe"];
+
+/// An active size in a name, a mixture of experts' mark: `A3B`, `A22B`, `A3.5B` (as in `35B-A3B`). The words are split at
+/// every mark that is no letter or digit, so `A3.5B` comes as `a3` and `5b`; `a3` followed by a `…b` counts too.
+fn active_size(word: &str, next: Option<&str>) -> bool {
+    let Some(rest) = word.strip_prefix('a') else { return false };
+    if rest.is_empty() || !rest.starts_with(|c: char| c.is_ascii_digit()) {
+        return false;
+    }
+    match rest.strip_suffix('b') {
+        Some(digits) => !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit()),
+        None => rest.chars().all(|c| c.is_ascii_digit())
+            && next.is_some_and(|n| n.len() > 1 && n.ends_with('b') && n[..n.len() - 1].chars().all(|c| c.is_ascii_digit())),
+    }
+}
+
+/// Whether a GGUF architecture (`general.architecture`) is a mixture of experts.
+pub fn architecture_is_moe(architecture: &str) -> bool {
+    let a = architecture.to_lowercase();
+    a.contains("moe") || matches!(a.as_str(), "gpt-oss" | "gptoss" | "deepseek2" | "deepseek3" | "dbrx" | "arctic" | "jamba" | "llama4")
+}
+
+/// Whether an MLX configuration (`config.json`, or its `text_config`) has more than one expert.
+pub fn config_has_experts(config: &serde_json::Value) -> bool {
+    const KEYS: &[&str] = &["num_experts", "num_local_experts", "n_routed_experts", "moe_num_experts"];
+    let read = |v: &serde_json::Value| KEYS.iter().any(|k| v.get(*k).and_then(|n| n.as_u64()).is_some_and(|n| n > 1));
+    read(config) || config.get("text_config").is_some_and(read)
+}
 /// Whether a chat template (Jinja) takes a list of tools: `tools` as a whole word inside a `{{ … }}` or
 /// `{% … %}`, where a template uses it. The word in a comment (`{# … #}`) or in the plain text between
 /// (a template that says it does not support tools) is no use of it.
@@ -144,6 +179,8 @@ pub struct Signals<'a> {
     /// Whether the README of the repository this one quantizes puts the model forward for agents
     /// ([`MakerClaims::says_agent`]).
     pub maker_says_agent: bool,
+    /// Whether the model's own configuration says it is a mixture of experts; `None` when it was not read.
+    pub experts: Option<bool>,
 }
 
 /// Whole words of a name: `Qwen3-Coder-30B` gives `qwen3`, `coder`, `30b`; `encoder` stays one word.
@@ -264,6 +301,15 @@ pub fn capabilities(signals: &Signals) -> Vec<String> {
         found.push(UNCENSORED);
     }
 
+    // The configuration decides when it was read; the name only when it was not.
+    let named_moe = has_tag(signals.tags, MOE_TAGS)
+        || names.iter().any(|w| MOE_WORDS.contains(&w.as_str()))
+        || names.windows(2).any(|pair| pair[0] == "gpt" && pair[1] == "oss")
+        || names.iter().enumerate().any(|(at, w)| active_size(w, names.get(at + 1).map(String::as_str)));
+    if signals.experts.unwrap_or(named_moe) {
+        found.push(MOE);
+    }
+
     found.sort_unstable();
     found.dedup();
     found.into_iter().map(str::to_string).collect()
@@ -303,7 +349,48 @@ mod tests {
             has_projector: projector,
             readme,
             maker_says_agent: false,
+            experts: None,
         })
+    }
+
+    /// The owner, 2026-12-03: the fast models (a mixture of experts) were to be found in the catalog by a filter.
+    #[test]
+    fn a_mixture_of_experts_is_read_from_its_configuration_and_else_from_its_names() {
+        let moe = |id: &str, tags: &[String], experts: Option<bool>| {
+            capabilities(&Signals { id, tags, pipeline_tag: None, tools: None, has_projector: false, readme: None, maker_says_agent: false, experts })
+                .contains(&MOE.to_string())
+        };
+        // By the name: an active size, a word, the gpt-oss family, the model it was made from.
+        assert!(moe("o/Ornith-1.5-35B-A3B-MLX-4bit", &[], None));
+        assert!(moe("o/Qwen3-235B-A22B-GGUF", &[], None));
+        assert!(moe("o/Some-30B-A3.5B-GGUF", &[], None));
+        assert!(moe("unsloth/gpt-oss-20b-GGUF", &[], None));
+        assert!(moe("o/Mixtral-8x7B-Instruct-GGUF", &[], None));
+        assert!(moe("o/x-GGUF", &tags(&["base_model:qwen/Qwen3-30B-A3B"]), None));
+        assert!(moe("o/x-GGUF", &tags(&["MoE"]), None));
+        // Not a mixture: a dense model, a word only like one.
+        assert!(!moe("o/gemma-4-31B-it-qat-OptiQ-4bit", &[], None));
+        assert!(!moe("o/gemma-3n-E4B-it", &[], None));
+        assert!(!moe("o/Llama-3.2-3B-Instruct", &[], None));
+        assert!(!moe("o/area-7b", &[], None));
+        // The configuration wins over the name, either way.
+        assert!(moe("o/Cyber-Tiel-Coder", &[], Some(true)));
+        assert!(!moe("o/Fake-30B-A3B", &[], Some(false)));
+    }
+
+    #[test]
+    fn a_configuration_or_an_architecture_says_mixture_of_experts() {
+        assert!(config_has_experts(&serde_json::json!({"text_config":{"num_experts":256,"num_experts_per_tok":8}})));
+        assert!(config_has_experts(&serde_json::json!({"num_local_experts":32})));
+        assert!(config_has_experts(&serde_json::json!({"n_routed_experts":64})));
+        assert!(!config_has_experts(&serde_json::json!({"num_experts":1})));
+        assert!(!config_has_experts(&serde_json::json!({"model_type":"gemma4_text","num_hidden_layers":60})));
+        assert!(architecture_is_moe("qwen3moe"));
+        assert!(architecture_is_moe("qwen35moe"));
+        assert!(architecture_is_moe("gpt-oss"));
+        assert!(architecture_is_moe("deepseek2"));
+        assert!(!architecture_is_moe("gemma3"));
+        assert!(!architecture_is_moe("qwen3"));
     }
 
     #[test]
@@ -311,11 +398,12 @@ mod tests {
         for id in [
             "mlx-community/Josiefied-Qwen3-8B-abliterated-v1-4bit",
             "o/Qwen3.5-9B-Claude-HERETIC-UNCENSORED-MLX-mxfp8",
-            "o/gemma-4-26B-A4B-it-uncensored-heretic-ara-MLX-8bit",
             "o/Llama-3-8B-Decensored-GGUF",
         ] {
             assert_eq!(of(id, &[], Some(false), false, None), [UNCENSORED], "{id}");
         }
+        // A mixture of experts (`A4B`) besides.
+        assert_eq!(of("o/gemma-4-26B-A4B-it-uncensored-heretic-ara-MLX-8bit", &[], Some(false), false, None), [MOE, UNCENSORED]);
         assert_eq!(of("o/m", &tags(&["Abliterated"]), Some(false), false, None), [UNCENSORED]);
         let quantized = tags(&["base_model:huihui-ai/Huihui-Qwen3-8B-abliterated-v2"]);
         assert_eq!(of("conv/Qwen3-8B-4bit", &quantized, Some(false), false, None), [UNCENSORED]);
@@ -351,7 +439,8 @@ mod tests {
                 false,
                 None
             ),
-            [CODE]
+            // `A3B`: a mixture of experts besides.
+            [CODE, MOE]
         );
         assert_eq!(
             of("o/Devstral-Small-GGUF", &[], Some(false), false, None),
@@ -431,6 +520,7 @@ mod tests {
             has_projector: false,
             readme: Some("Run it with llama.cpp."),
             maker_says_agent: true,
+            experts: None,
         };
         assert_eq!(capabilities(&signals(Some(true))), [AGENT, TOOLS]);
         assert!(capabilities(&signals(Some(false))).is_empty());

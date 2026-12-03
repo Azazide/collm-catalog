@@ -117,6 +117,7 @@ It has the same fields as above (`description`, `downloads`, `likes`, `base_mode
 - `code`: made for programming, by its name, tags or the model it was made from (`coder`, `devstral`, …).
 - `agent`: put forward for agents by its tags, its name or its README, and its template takes tools. This is narrower than `tools`. A quantization (`base_model:quantized:…`) also counts as put forward when the README of the model it quantizes does so, because a converter's card says nothing about what the model is for. A fine-tune or a merge does not inherit this.
 - `uncensored`: its refusals were taken out (abliteration, heretic) or it is offered as answering without them: a whole word of its name or of the model it was made from (`uncensored`, `abliterated`, `heretic`, `decensored`), or such a tag.
+- `moe`: a mixture of experts, which reads a few of its experts per token and writes much faster than a dense model of its size: an MLX folder's `config.json` with more than one expert, a GGUF architecture that is one (`qwen3moe`, `gpt-oss`, …), else a whole word of the name or of the model it was made from (`moe`, `mixtral`, an active size such as `A3B`, `gpt-oss`) or such a tag.
 
 The MLX engine takes text and pictures only, so `mlx.json` never has `audio` or `video`.
 
