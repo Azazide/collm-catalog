@@ -103,12 +103,6 @@ checked = "2026-11-23"
 note = "Code runs in Collm: tools and files."
 
 [[mark]]
-repo = "mlx-community/gemma-4-31B-it-qat-OptiQ-4bit"
-level = "tested"
-checked = "2026-11-23"
-note = "Runs in Collm."
-
-[[mark]]
 repo = "peculiar-ragdoll/Cyber-Tiel-Coder-35B-A3B-MLX-oQ4e-MTP"
 level = "tested"
 checked = "2026-11-23"
