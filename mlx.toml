@@ -14,27 +14,29 @@ max_list_pages = 3
 # The largest model folder offered, in bytes (0: no limit). 256 GB is more than any Mac holds in memory.
 max_bytes = 256_000_000_000
 
-# The architectures (`model_type` in config.json) the engine loads: those mlx-swift-lm 3.32.3, the
-# version Collm's MLX build is pinned to, registers for language models. A version that adds one is
-# the time to add it here.
+# The architectures (`model_type` in config.json) the engine loads: those mlx-swift-lm registers for language models at
+# the version Collm's MLX build is pinned to (3.33.0+1a1c979, a commit of its main of 2026-12-04). A version that adds one
+# is the time to add it here. Diffusion models (`diffusion_gemma`, `nemotron_labs_diffusion`) and the Hadamard-rotated
+# `prism_hadamard_qwen35` are registered there too but left out: the engine's own decode loop does not run them.
 model_types = [
   "acereason", "afmoe", "apertus", "baichuan_m1", "bailing_moe", "bitnet", "cohere", "deepseek_v2",
-  "deepseek_v3", "ernie4_5", "exaone4", "falcon_h1", "gemma", "gemma2", "gemma3", "gemma3_text",
-  "gemma3n", "gemma4", "gemma4_text", "gemma4_unified", "glm4", "glm4_moe", "glm4_moe_lite", "gpt_oss",
-  "granite", "granitemoehybrid", "helium", "hunyuan_v1_dense", "internlm2", "jamba", "lfm2",
-  "lfm2_moe", "llama", "mamba2", "mimo", "mimo_v2_flash", "minicpm", "minimax", "mistral", "mistral3",
-  "mixtral", "nanbeige", "nanochat", "nemotron_h", "olmo2", "olmo3", "olmoe", "openelm", "phi",
-  "phi3", "phimoe", "qwen2", "qwen3", "qwen3_5", "qwen3_5_moe", "qwen3_5_text", "qwen3_moe",
-  "qwen3_next", "smollm3", "starcoder2",
+  "deepseek_v3", "ernie4_5", "exaone4", "falcon_h1", "gemma", "gemma2", "gemma3", "gemma3_text", "gemma3n",
+  "gemma4", "gemma4_text", "gemma4_unified", "glm4", "glm4_moe", "glm4_moe_lite", "gpt_oss", "granite",
+  "granitemoehybrid", "helium", "hunyuan_v1_dense", "internlm2", "jamba", "lfm2", "lfm2_moe", "lfm3",
+  "llama", "mamba2", "mellum", "mimo", "mimo_v2_flash", "minicpm", "minimax", "mistral", "mistral3",
+  "mixtral", "nanbeige", "nanochat", "nemotron_h", "nemotron_h_puzzle", "olmo2", "olmo3", "olmoe", "openelm",
+  "phi", "phi3", "phimoe", "qwen2", "qwen3", "qwen3_5", "qwen3_5_moe", "qwen3_5_text", "qwen3_8",
+  "qwen3_8_moe", "qwen3_8_text", "qwen3_moe", "qwen3_next", "qwen4_exp", "ricursive", "smollm3",
+  "starcoder2",
 ]
 
-# The architectures it loads as models that see images (the vision registry of mlx-swift-lm 3.32.3): a folder of one
+# The architectures it loads as models that see images (the vision registry of the same mlx-swift-lm): a folder of one
 # of these with a vision tower (`vision_config`) and an image processor (`preprocessor_config.json` or
 # `processor_config.json`) is offered with `vision`. One that is also above is a text model without them.
 vision_model_types = [
-  "fastvlm", "gemma3", "gemma4", "gemma4_unified", "glm_ocr", "idefics3", "lfm2_vl", "llava_qwen2", "mistral3",
-  "muse_glimmer", "paligemma", "pixtral", "qwen2_5_vl", "qwen2_vl", "qwen3_5", "qwen3_5_moe", "qwen3_vl",
-  "qwen3_vl_moe", "smolvlm",
+  "fastvlm", "gemma3", "gemma4", "gemma4_unified", "glm_ocr", "idefics3", "inkling2", "inkling2_loop",
+  "lfm2_vl", "lfm3_vl", "llava_qwen2", "mistral3", "muse_glimmer", "paligemma", "pixtral", "qwen2_5_vl",
+  "qwen2_vl", "qwen3_5", "qwen3_5_moe", "qwen3_8", "qwen3_8_moe", "qwen3_vl", "qwen3_vl_moe", "smolvlm",
 ]
 
 # The bit widths of quantized weights the engine reads (affine quantization); unquantized weights are
@@ -54,9 +56,8 @@ pinned = [
   "mlx-community/UI-Venus-1.5-2B-6bit",
   "mlx-community/UI-Venus-1.5-8B-4bit",
   "mlx-community/Fara-7B-4bit",
-  # Inkling 2 Mini (type `inkling2_loop`). mlx-swift-lm 3.33.0 cannot load it yet (upstream PR 821, release 3.34.0), so
-  # while `inkling2_loop` is missing from model_types and vision_model_types these are checked and left out. They
-  # appear once it is added there (it is in both: text and images).
+  # Inkling 2 Mini (type `inkling2_loop`), loaded by the pinned mlx-swift-lm since its PR 821. Only its vision registry
+  # has it, so a folder is offered with its vision tower and image processor, never as text alone.
   "mlx-community/Inkling-2-Mini-4bit",
   "mlx-community/Inkling-2-Mini-oQ4e-mtp",
   "mlx-community/Inkling-2-Mini-oQ3e-mtp",
