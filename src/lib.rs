@@ -7,6 +7,8 @@ pub mod describe;
 pub mod files;
 pub mod gguf;
 pub mod hf;
+pub mod kept;
 pub mod mlx;
 pub mod model;
+pub mod safety;
 pub mod select;

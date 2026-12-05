@@ -11,11 +11,18 @@
 //! weights are not quantized in a way the engine does not read, its folder is whole (the configuration,
 //! a tokenizer, every part the weights' index names) and it has a chat template. A file kept in LFS has
 //! its SHA-256 from Hugging Face; a small one kept in git (a JSON configuration) is read and hashed here.
+//!
+//! A full read also takes the sizes and the safety block (`safety.rs`: code in the folder or its configurations, a
+//! pickle format, Hugging Face's scan, the licence class); a repository the scan flags is left out. A model's other
+//! quantizations by its owner are searched for when the model or one of them is read in full, on a run that reads
+//! everything again, and otherwise carried over from the last catalog (the weekly run finds a new one within a week).
 
 use crate::classify::{self, Signals};
 use crate::describe;
 use crate::hf::{Hf, HfError, Repo, TreeEntry, encode_path};
-use crate::model::is_repo_id;
+use crate::kept;
+use crate::model::{Health, carry, is_repo_id};
+use crate::safety::{self, Evidence};
 use crate::select::{Reason, split_id};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -25,8 +32,9 @@ pub const FORMAT: u32 = 1;
 /// What tells this file from `catalog.json`: the app's MLX build reads only a file that says it.
 pub const ENGINE: &str = "mlx";
 /// The version of the rules an entry was made under (see `model::RULES`); a change reads again the
-/// entries [`RULE_CHANGES`] says it touched, every one for a version it does not name.
-pub const RULES: u32 = 9;
+/// entries [`RULE_CHANGES`] says it touched, every one for a version it does not name. Version 10 added the fields of a full
+/// read (`params`, `safety`, ...) and names no change, so every entry is read once more.
+pub const RULES: u32 = 10;
 
 /// What each version of [`RULES`] changed (`model::Touched`).
 pub const RULE_CHANGES: &[(u32, crate::model::Touched)] = &[];
@@ -333,7 +341,7 @@ pub struct MlxCatalog {
 }
 
 /// One repository that holds an MLX chat model.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct MlxModel {
     pub model_name: String,
     pub developer: String,
@@ -342,6 +350,9 @@ pub struct MlxModel {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub description: String,
     pub downloads: u64,
+    /// Downloads since the repository was made; left out when Hugging Face did not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub downloads_all_time: Option<u64>,
     pub likes: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub created_at: Option<String>,
@@ -371,6 +382,18 @@ pub struct MlxModel {
     /// The app's author's mark that it was run in Collm (`[[mark]]` of mlx.toml, set by `apply_marks`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub collm: Option<CollmMark>,
+    /// The model's parameters, quantized weights counted as the weights they hold (`safetensors.total`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub params: Option<u64>,
+    /// The parameters a mixture of experts reads per token, when its name states them (`safety::active_params`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_params: Option<u64>,
+    /// What the folder or its configurations can run, and what the scan and the licence say (`safety.rs`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub safety: Option<safety::Safety>,
+    /// The day (UTC) the entry was first kept after an error reading its repository (`kept.rs`); the app ignores it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failing_since: Option<String>,
 }
 
 /// One file of a model folder.
@@ -393,22 +416,46 @@ impl MlxCatalog {
         self.carried_under(refresh, RULES, RULE_CHANGES)
     }
 
+    /// As [`MlxCatalog::carried`], with the warnings about a change that names an architecture neither an entry nor
+    /// `known` (the architectures `mlx.toml` lists) has.
+    pub fn carried_checked(&self, refresh: bool, known: &[String]) -> (MlxCatalog, Vec<String>) {
+        self.carried_with(refresh, RULES, RULE_CHANGES, known)
+    }
+
     fn carried_under(&self, refresh: bool, now: u32, changes: &[(u32, crate::model::Touched)]) -> MlxCatalog {
-        if refresh {
-            return MlxCatalog::empty();
-        }
-        let again = crate::model::reread(self.rules, now, changes);
+        self.carried_with(refresh, now, changes, &[]).0
+    }
+
+    fn carried_with(
+        &self,
+        refresh: bool,
+        now: u32,
+        changes: &[(u32, crate::model::Touched)],
+        known: &[String],
+    ) -> (MlxCatalog, Vec<String>) {
+        let (models, warnings) = carry(&self.models, |m| m.architecture.as_str(), refresh, self.rules, now, changes, known);
         let mut carried = MlxCatalog::empty();
-        carried.models = self.models.iter().filter(|m| !again.covers(&m.architecture)).cloned().collect();
-        carried
+        carried.models = models;
+        (carried, warnings)
     }
 
     /// The catalog a file holds, or an empty one when it is not an MLX catalog of this format.
     pub fn from_text(text: &str) -> MlxCatalog {
+        MlxCatalog::try_from_text(text).unwrap_or_else(|_| MlxCatalog::empty())
+    }
+
+    /// The catalog a file holds, or why it is not one (see `Catalog::try_from_text`).
+    pub fn try_from_text(text: &str) -> Result<MlxCatalog, String> {
         match serde_json::from_str::<MlxCatalog>(text) {
-            Ok(catalog) if catalog.format == FORMAT && catalog.engine == ENGINE => catalog,
-            _ => MlxCatalog::empty(),
+            Ok(catalog) if catalog.format == FORMAT && catalog.engine == ENGINE => Ok(catalog),
+            Ok(catalog) => Err(format!("format {} of engine `{}` is not the MLX catalog this program writes", catalog.format, catalog.engine)),
+            Err(e) => Err(e.to_string()),
         }
+    }
+
+    /// What share of the entries have a SHA-256 on every file and a licence (see `model::Health`).
+    pub fn health(&self) -> Option<Health> {
+        Health::of(self.models.iter().map(|m| (m.all_hashed(), m.license.is_some())))
     }
 
     /// Gives each model the mark mlx.toml has for it, and takes away any other (a mark removed there is removed here). Says
@@ -445,6 +492,11 @@ impl MlxCatalog {
 }
 
 impl MlxModel {
+    /// Whether every file has a well formed SHA-256.
+    pub fn all_hashed(&self) -> bool {
+        self.files.iter().all(|f| f.sha256.len() == 64 && f.sha256.bytes().all(|b| b.is_ascii_hexdigit()))
+    }
+
     /// What is wrong with the entry, as the app and a download would meet it.
     pub fn problems(&self) -> Vec<String> {
         let mut found = Vec::new();
@@ -530,6 +582,10 @@ pub struct Stats {
     pub reused: usize,
     pub fetched: usize,
     pub kept_after_error: usize,
+    /// Entries kept after errors for [`kept::KEPT_DAYS`] days, and dropped now.
+    pub expired: usize,
+    /// Families whose other quantizations were carried over, not searched for.
+    pub families_carried: usize,
     pub failed: usize,
     pub rejected: BTreeMap<Reason, usize>,
 }
@@ -582,8 +638,58 @@ pub fn build(
     previous: &MlxCatalog,
     log: &mut dyn FnMut(String),
 ) -> Result<(MlxCatalog, Stats), HfError> {
+    build_with(hf, curated, previous, previous, false, &kept::today(), log)
+}
+
+/// As `assemble::keep_old`.
+fn keep_old(old: &MlxModel, today: &str, stats: &mut Stats, log: &mut dyn FnMut(String)) -> Option<MlxModel> {
+    match kept::keep_after_error(old.failing_since.as_deref(), today) {
+        Some(since) => {
+            stats.kept_after_error += 1;
+            let mut model = old.clone();
+            model.failing_since = Some(since);
+            Some(model)
+        }
+        None => {
+            stats.expired += 1;
+            log(format!(
+                "{}: unreadable since {}, left out after {} days",
+                old.model_name,
+                old.failing_since.as_deref().unwrap_or("?"),
+                kept::KEPT_DAYS
+            ));
+            None
+        }
+    }
+}
+
+/// Whether an entry of the last catalog is still one the curated lists let in (a carried sibling is not judged by a list
+/// entry, so the lists' own rules are asked again).
+fn still_allowed(curated: &MlxCurated, model: &MlxModel) -> bool {
+    let Some((owner, _)) = split_id(&model.model_name) else { return false };
+    let name = model.model_name.to_lowercase();
+    curated.loads(&model.architecture)
+        && !curated.exclude_developers.iter().any(|d| d.eq_ignore_ascii_case(owner))
+        && !curated.exclude_name_contains.iter().any(|part| name.contains(&part.to_lowercase()))
+        && (curated.max_bytes == 0 || model.size <= curated.max_bytes)
+}
+
+/// [`build`] with what it takes from outside (as `assemble::build_with`): `previous` is what may be reused as it is,
+/// `fallback` every entry of the last catalog (what a failed read keeps), `refresh` whether everything is read again, and
+/// `today` the UTC day.
+pub fn build_with(
+    hf: &dyn Hf,
+    curated: &MlxCurated,
+    previous: &MlxCatalog,
+    fallback: &MlxCatalog,
+    refresh: bool,
+    today: &str,
+    log: &mut dyn FnMut(String),
+) -> Result<(MlxCatalog, Stats), HfError> {
     let before: HashMap<String, &MlxModel> =
         previous.models.iter().map(|m| (m.model_name.to_lowercase(), m)).collect();
+    let last: HashMap<String, &MlxModel> =
+        fallback.models.iter().map(|m| (m.model_name.to_lowercase(), m)).collect();
     let always = curated.always_listed();
     let pinned: HashSet<String> = always.iter().map(|id| id.to_lowercase()).collect();
     let mut stats = Stats::default();
@@ -592,44 +698,50 @@ pub fn build(
     let mut notes: HashMap<String, String> = HashMap::new();
     let claims = classify::MakerClaims::default();
     let mut queue: VecDeque<Repo> = VecDeque::new();
+    // A pinned repository the list's pages showed is read from them; the rest are asked for one by one when the list is done.
+    let mut late: VecDeque<&String> = always.iter().collect();
+    // The families with a model read in full: only those can have a quantization the last catalog does not know.
+    let mut fresh_families: HashSet<String> = HashSet::new();
     let (mut taken, mut looked_into) = (0usize, 0usize);
-
-    for id in &always {
-        match hf.mlx_repo(id) {
-            Ok(repo) => queue.push_back(repo),
-            Err(e) => {
-                log(format!("pinned {id}: {e}"));
-                match before.get(&id.to_lowercase()) {
-                    Some(old) if seen.insert(id.to_lowercase()) => {
-                        stats.kept_after_error += 1;
-                        models.push((*old).clone());
-                    }
-                    Some(_) => {}
-                    None => stats.failed += 1,
-                }
-            }
-        }
-    }
 
     let (mut cursor, mut pages, mut list_done): (Option<String>, usize, bool) = (None, 0, false);
     loop {
         if taken >= curated.max_models || looked_into >= curated.max_candidates {
-            break;
+            queue.clear();
+            list_done = true;
         }
         let repo = match queue.pop_front() {
             Some(repo) => repo,
             None => {
-                if list_done || pages >= curated.max_list_pages {
-                    break;
+                if !list_done && pages < curated.max_list_pages {
+                    let page = hf.mlx_list_page(cursor.as_deref())?;
+                    pages += 1;
+                    stats.listed += page.repos.len();
+                    stats.unreadable += page.skipped;
+                    list_done = page.next.is_none();
+                    cursor = page.next;
+                    queue.extend(page.repos);
+                    continue;
                 }
-                let page = hf.mlx_list_page(cursor.as_deref())?;
-                pages += 1;
-                stats.listed += page.repos.len();
-                stats.unreadable += page.skipped;
-                list_done = page.next.is_none();
-                cursor = page.next;
-                queue.extend(page.repos);
-                continue;
+                let Some(id) = late.pop_front() else { break };
+                if seen.contains(&id.to_lowercase()) {
+                    continue;
+                }
+                match hf.mlx_repo(id) {
+                    Ok(repo) => repo,
+                    Err(e) => {
+                        log(format!("pinned {id}: {e}"));
+                        let key = id.to_lowercase();
+                        match before.get(&key).or_else(|| last.get(&key)) {
+                            Some(old) => {
+                                seen.insert(key);
+                                models.extend(keep_old(old, today, &mut stats, log));
+                            }
+                            None => stats.failed += 1,
+                        }
+                        continue;
+                    }
+                }
             }
         };
         let key = repo.id.to_lowercase();
@@ -654,6 +766,7 @@ pub fn build(
             }
             Ok(Outcome::Fetched { model, note }) => {
                 stats.fetched += 1;
+                fresh_families.insert(variant_family(&model.model_name));
                 if let Some(note) = note {
                     notes.insert(key.clone(), note);
                 }
@@ -665,11 +778,10 @@ pub fn build(
             Ok(Outcome::Rejected(reason)) => *stats.rejected.entry(reason).or_default() += 1,
             Err(e) => {
                 log(format!("{}: {e}", repo.id));
-                match before.get(&key) {
+                match before.get(&key).or_else(|| last.get(&key)) {
                     Some(old) => {
-                        stats.kept_after_error += 1;
                         taken += usize::from(!is_pinned);
-                        models.push((*old).clone());
+                        models.extend(keep_old(old, today, &mut stats, log));
                     }
                     None => stats.failed += 1,
                 }
@@ -678,7 +790,10 @@ pub fn build(
     }
 
     // A model is offered with all its quantizations by its owner, not only those downloads put in the list: one search
-    // per model for the owner's repositories of the same name, each judged as any other, on top of the limit.
+    // per model for the owner's repositories of the same name, each judged as any other, on top of the limit. The search
+    // is made when everything is read again and for a family with a model read in full; for any other the last catalog's
+    // other quantizations are carried over, and a new one by an owner that is not among the most downloaded waits for the
+    // weekly run that reads everything.
     let mut families: Vec<(String, String, String)> = Vec::new();
     for model in &models {
         let family = variant_family(&model.model_name);
@@ -692,6 +807,22 @@ pub fn build(
     for (family, owner, name) in families {
         if siblings >= curated.max_siblings {
             break;
+        }
+        if !refresh && !fresh_families.contains(&family) {
+            stats.families_carried += 1;
+            for old in previous.models.iter().filter(|m| variant_family(&m.model_name) == family) {
+                let key = old.model_name.to_lowercase();
+                if siblings >= curated.max_siblings || seen.contains(&key) || !still_allowed(curated, old) {
+                    continue;
+                }
+                seen.insert(key);
+                let mut model = old.clone();
+                model.failing_since = None;
+                stats.reused += 1;
+                siblings += 1;
+                models.push(model);
+            }
+            continue;
         }
         let found = match hf.mlx_search(&owner, &name) {
             Ok(found) => found,
@@ -729,11 +860,8 @@ pub fn build(
                 Ok(Outcome::Rejected(reason)) => *stats.rejected.entry(reason).or_default() += 1,
                 Err(e) => {
                     log(format!("{}: {e}", repo.id));
-                    match before.get(&key) {
-                        Some(old) => {
-                            stats.kept_after_error += 1;
-                            models.push((*old).clone());
-                        }
+                    match before.get(&key).or_else(|| last.get(&key)) {
+                        Some(old) => models.extend(keep_old(old, today, &mut stats, log)),
                         None => stats.failed += 1,
                     }
                 }
@@ -793,7 +921,11 @@ fn process(
         }
         let mut model = old.clone();
         model.downloads = repo.downloads;
+        if repo.downloads_all_time.is_some() {
+            model.downloads_all_time = repo.downloads_all_time;
+        }
         model.likes = repo.likes;
+        model.failing_since = None;
         // The list's tags are this commit's: an entry made before the field had it gets it without being read again.
         if let Some(base) = describe::base_model(&repo.tags) {
             model.base_model = Some(base);
@@ -928,6 +1060,36 @@ fn process(
         return Ok(Outcome::Rejected(Reason::TooLarge));
     }
 
+    // The scan comes with the answer for a repository asked for on its own, else it is one request more; one it cannot
+    // give leaves the scan `unknown`. Code is looked for in the tree, the tags and every configuration read above.
+    let scan = repo.security_repo_status.clone().or_else(|| hf.security(id).ok().flatten());
+    let configs: Vec<serde_json::Value> = [
+        "config.json",
+        "tokenizer_config.json",
+        "generation_config.json",
+        "preprocessor_config.json",
+        "processor_config.json",
+    ]
+    .iter()
+    .filter_map(|name| bodies.get(*name))
+    .filter_map(|body| json_of(body))
+    .collect();
+    let license_id = repo
+        .card_data
+        .as_ref()
+        .and_then(|c| c.license())
+        .or_else(|| safety::license_from_tags(&repo.tags).map(str::to_string));
+    let Ok(safety) = safety::assess(&Evidence {
+        tree: &tree,
+        tags: &repo.tags,
+        configs: &configs,
+        license: license_id.as_deref(),
+        scan: scan.as_ref(),
+    }) else {
+        return Ok(Outcome::Rejected(Reason::Flagged));
+    };
+    let params = safety::params(repo.safetensors.as_ref().and_then(|s| s.total));
+
     let readme = hf.readme(id, &rev)?;
     let note = describe::base_model_note(&repo.tags);
     let first = readme.as_deref().map(describe::description).unwrap_or_default();
@@ -936,6 +1098,30 @@ fn process(
     } else {
         Some(first).filter(|text| !text.is_empty()).or_else(|| note.clone()).unwrap_or_default()
     };
+    let capabilities = {
+        let tools = classify::template_takes_tools(&template);
+        let mut found = classify::capabilities(&Signals {
+            id,
+            tags: &repo.tags,
+            pipeline_tag: repo.pipeline_tag.as_deref(),
+            tools: Some(tools),
+            // Sound and video are never offered: the engine takes text and pictures. Vision is the folder's.
+            has_projector: false,
+            readme: readme.as_deref(),
+            maker_says_agent: tools && claims.says_agent(hf, &repo.tags),
+            experts: Some(classify::config_has_experts(&config)),
+        });
+        if vision {
+            found.push(classify::VISION.to_string());
+            found.sort();
+        }
+        found
+    };
+    let active_params = capabilities
+        .iter()
+        .any(|c| c == classify::MOE)
+        .then(|| safety::active_params(id, params))
+        .flatten();
     Ok(Outcome::Fetched {
         model: MlxModel {
             model_name: repo.id.clone(),
@@ -944,6 +1130,7 @@ fn process(
             sha: rev.clone(),
             description,
             downloads: repo.downloads,
+            downloads_all_time: repo.downloads_all_time,
             likes: repo.likes,
             created_at: repo.created_at.clone(),
             updated_at: repo.last_modified.clone(),
@@ -952,29 +1139,15 @@ fn process(
             architecture,
             context_length: context_of(&config),
             bits,
-            capabilities: {
-                let tools = classify::template_takes_tools(&template);
-                let mut found = classify::capabilities(&Signals {
-                    id,
-                    tags: &repo.tags,
-                    pipeline_tag: repo.pipeline_tag.as_deref(),
-                    tools: Some(tools),
-                    // Sound and video are never offered: the engine takes text and pictures. Vision is the folder's.
-                    has_projector: false,
-                    readme: readme.as_deref(),
-                    maker_says_agent: tools && claims.says_agent(hf, &repo.tags),
-                    experts: Some(classify::config_has_experts(&config)),
-                });
-                if vision {
-                    found.push(classify::VISION.to_string());
-                    found.sort();
-                }
-                found
-            },
+            capabilities,
             readme: readme.map(|_| format!("https://huggingface.co/{id}/resolve/{rev}/README.md")).unwrap_or_default(),
             size,
             files,
             collm: None,
+            params,
+            active_params,
+            safety: Some(safety),
+            failing_since: None,
         },
         note,
     })
@@ -998,7 +1171,7 @@ fn drop_shared_blurbs(models: &mut [MlxModel], notes: &HashMap<String, String>) 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::hf::{Lfs, ListPage, RepoConfig};
+    use crate::hf::{FileIssue, Lfs, ListPage, RepoConfig, RepoSecurity, SafetensorsInfo};
     use std::cell::RefCell;
 
     const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
@@ -1016,6 +1189,10 @@ mod tests {
         /// READMEs by repository; any other has a plain one.
         readmes: HashMap<String, String>,
         asked: RefCell<Vec<String>>,
+        /// Repositories whose tree does not answer.
+        tree_fails: HashSet<String>,
+        /// The scan of a repository, for the ones whose answer does not carry it.
+        security: HashMap<String, RepoSecurity>,
     }
 
     impl Fake {
@@ -1060,6 +1237,9 @@ mod tests {
         }
         fn tree(&self, id: &str, _: &str) -> Result<Vec<TreeEntry>, HfError> {
             self.asked.borrow_mut().push(format!("tree {id}"));
+            if self.tree_fails.contains(id) {
+                return Err(HfError(format!("{id}: HTTP 503")));
+            }
             let mut out = Vec::new();
             for ((repo, name), body) in &self.files {
                 if repo == id {
@@ -1079,6 +1259,10 @@ mod tests {
             out.push(TreeEntry { kind: "file".into(), path: "README.md".into(), size: Some(5), lfs: None });
             out.push(TreeEntry { kind: "file".into(), path: "sub/model.safetensors".into(), size: Some(5), lfs: None });
             Ok(out)
+        }
+        fn security(&self, id: &str) -> Result<Option<RepoSecurity>, HfError> {
+            self.asked.borrow_mut().push(format!("security {id}"));
+            Ok(self.security.get(id).cloned())
         }
         fn readme(&self, id: &str, _: &str) -> Result<Option<String>, HfError> {
             self.asked.borrow_mut().push(format!("readme {id}"));
@@ -1250,8 +1434,14 @@ mod tests {
         let mixed = MlxCatalog { models: vec![first.models[0].clone(), inkling], ..first.clone() };
         let next = RULES + 1;
         let touched = [(next, crate::model::Touched::Architectures(&["inkling2", "inkling2_loop"]))];
-        let carried = mixed.carried_under(false, next, &touched);
+        // `inkling2_loop` is a type mlx.toml names (the run passes those as known); no entry has it yet.
+        let (carried, warnings) = mixed.carried_with(false, next, &touched, &["inkling2_loop".to_string()]);
         assert_eq!(carried.models, vec![first.models[0].clone()]);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        // A name neither an entry nor mlx.toml has (a typo) reads everything, with a warning.
+        let (all, warned) = mixed.carried_with(false, next, &touched, &[]);
+        assert!(all.models.is_empty());
+        assert_eq!(warned.len(), 1);
         assert!(mixed.carried_under(true, next, &touched).models.is_empty(), "--refresh reads everything");
         assert!(mixed.carried_under(false, next, &[]).models.is_empty(), "an unnamed version reads everything");
         assert_eq!(mixed.carried_under(false, RULES, &[]).models, mixed.models, "the same rules carry everything");
@@ -1285,6 +1475,7 @@ mod tests {
             size: 3,
             files: vec![file("config.json"), file("model.safetensors"), file("tokenizer.json")],
             collm: None,
+            ..MlxModel::default()
         };
         assert!(good.problems().is_empty(), "{:?}", good.problems());
         // A mark the app would drop is a problem of the entry (the app reads it whole or not at all).
@@ -1477,6 +1668,7 @@ mod tests {
             files: vec![],
             // An old mark that mlx.toml no longer has.
             collm: Some(CollmMark { level: "tested".into(), checked: "2026-01-01".into(), note: None }),
+            ..MlxModel::default()
         };
         let mut catalog = MlxCatalog { models: vec![entry("nace-ai/Qwen3.5-9B-MLX-Q5"), entry("o/other")], ..MlxCatalog::empty() };
         let marks = vec![
@@ -1520,5 +1712,125 @@ mod tests {
         // Another architecture keeps its own rules.
         assert!(!unreadable_layout("qwen3_5", &vlm));
     }
-}
 
+    #[test]
+    fn a_full_read_takes_the_parameters_the_active_size_the_downloads_and_the_safety_block() {
+        let moe = config(",\"num_experts\":128,\"num_experts_per_tok\":8,\"auto_map\":{\"AutoModel\":\"modeling_x.X\"}");
+        let tok = tokenizer_config();
+        let folder = |cfg: &str| vec![("config.json", cfg.to_string()), ("tokenizer.json", "{}".to_string()), ("tokenizer_config.json", tok.clone())];
+        let owned = folder(&moe);
+        let refs: Vec<(&str, &str)> = owned.iter().map(|(a, b)| (*a, b.as_str())).collect();
+        let mut fake = Fake::default().with("o/Moe-30B-A3B-4bit", "qwen3", &refs, &["model.safetensors"]);
+        let plain = folder(&config(""));
+        let plain: Vec<(&str, &str)> = plain.iter().map(|(a, b)| (*a, b.as_str())).collect();
+        fake = fake.with("o/Dense-8B-4bit", "qwen3", &plain, &["model.safetensors"]);
+        fake.files.insert(("o/Dense-8B-4bit".into(), "pytorch_model.bin".into()), b"x".to_vec());
+        fake.repos[0].safetensors = Some(SafetensorsInfo { total: Some(30_532_122_624) });
+        fake.repos[0].downloads_all_time = Some(5_000);
+        fake.repos[0].tags = vec!["license:apache-2.0".into()];
+        fake.repos[1].safetensors = Some(SafetensorsInfo { total: Some(8_000_000_000) });
+        fake.security.insert("o/Moe-30B-A3B-4bit".into(), RepoSecurity { scans_done: true, files_with_issues: vec![] });
+        let (catalog, stats) = run(&fake);
+        assert_eq!(stats.fetched, 2, "{stats:?}");
+        let moe = catalog.models.iter().find(|m| m.model_name == "o/Moe-30B-A3B-4bit").unwrap();
+        assert_eq!((moe.params, moe.active_params, moe.downloads_all_time), (Some(30_532_122_624), Some(3_000_000_000), Some(5_000)));
+        let safety = moe.safety.unwrap();
+        assert!(safety.code, "auto_map in config.json");
+        assert!(!safety.pickle);
+        assert_eq!((safety.scan, safety.license), (crate::safety::Scan::Safe, crate::safety::LicenseClass::Open));
+        let dense = catalog.models.iter().find(|m| m.model_name == "o/Dense-8B-4bit").unwrap();
+        assert_eq!((dense.params, dense.active_params), (Some(8_000_000_000), None));
+        let safety = dense.safety.unwrap();
+        assert!(safety.pickle && !safety.code, "a .bin in the tree, no code");
+        assert_eq!(safety.scan, crate::safety::Scan::Unknown);
+        let text = render(&catalog);
+        assert_eq!(MlxCatalog::from_text(&text), catalog);
+        assert_eq!(render(&catalog), text);
+    }
+
+    #[test]
+    fn a_folder_the_scan_flags_is_left_out_and_a_renewed_count_reaches_an_unchanged_one() {
+        let plain = config("");
+        let files: &[(&str, &str)] = &[("config.json", &plain), ("tokenizer.json", "{}"), ("chat_template.jinja", TEMPLATE)];
+        let mut fake = Fake::default()
+            .with("o/Bad-4bit", "qwen3", files, &["model.safetensors"])
+            .with("o/Good-4bit", "qwen3", files, &["model.safetensors"]);
+        fake.security.insert(
+            "o/Bad-4bit".into(),
+            RepoSecurity { scans_done: true, files_with_issues: vec![FileIssue { path: "model.safetensors".into(), level: "unsafe".into() }] },
+        );
+        let (first, stats) = run(&fake);
+        let names: Vec<&str> = first.models.iter().map(|m| m.model_name.as_str()).collect();
+        assert_eq!(names, ["o/Good-4bit"]);
+        assert_eq!(stats.rejected.get(&Reason::Flagged), Some(&1));
+        fake.repos[1].downloads_all_time = Some(77);
+        fake.asked.borrow_mut().clear();
+        let (again, stats) = build(&fake, &curated(), &first.carried(false), &mut |_| {}).unwrap();
+        assert_eq!((stats.reused, stats.fetched), (1, 0));
+        assert_eq!(again.models[0].downloads_all_time, Some(77));
+        assert_eq!(again.models[0].safety, first.models[0].safety, "what the full read found is carried over");
+        assert!(!fake.asked.borrow().iter().any(|a| a == "security o/Good-4bit"), "the scan of an unchanged repository is not asked again");
+    }
+
+    #[test]
+    fn other_quantizations_are_searched_for_on_a_full_read_and_carried_over_otherwise() {
+        let plain = config("");
+        let files: &[(&str, &str)] = &[("config.json", &plain), ("tokenizer.json", "{}"), ("chat_template.jinja", TEMPLATE)];
+        let mut fake = Fake::default()
+            .with("o/Big-4bit", "qwen3", files, &["model.safetensors"])
+            .with("o/Big-3bit", "qwen3", files, &["model.safetensors"]);
+        fake.unlisted = vec![fake.repos[1].clone()];
+        let (first, _) = run(&fake);
+        let names = |c: &MlxCatalog| c.models.iter().map(|m| m.model_name.clone()).collect::<Vec<_>>();
+        assert_eq!(names(&first), ["o/Big-3bit", "o/Big-4bit"]);
+        assert!(fake.asked.borrow().contains(&"search o Big".to_string()));
+
+        // Nothing of the family was read in full: no search, and the sibling stays.
+        fake.asked.borrow_mut().clear();
+        let (again, stats) = build(&fake, &curated(), &first.carried(false), &mut |_| {}).unwrap();
+        assert_eq!(names(&again), names(&first));
+        assert!(!fake.asked.borrow().iter().any(|a| a.starts_with("search ")), "{:?}", fake.asked.borrow());
+        assert_eq!((stats.fetched, stats.reused, stats.families_carried), (0, 2, 1));
+
+        // A request to read everything searches again, though the fallback holds the last catalog.
+        fake.asked.borrow_mut().clear();
+        let (_, stats) = build_with(&fake, &curated(), &MlxCatalog::empty(), &first, true, "2026-12-05", &mut |_| {}).unwrap();
+        assert!(fake.asked.borrow().contains(&"search o Big".to_string()));
+        assert_eq!(stats.families_carried, 0);
+
+        // A carried sibling goes when the choices no longer let it in.
+        let narrow = MlxCurated::parse("model_types = [\"qwen3\"]\nexclude_name_contains = [\"3bit\"]\n").unwrap();
+        let (narrowed, _) = build(&fake, &narrow, &first.carried(false), &mut |_| {}).unwrap();
+        assert_eq!(names(&narrowed), ["o/Big-4bit"]);
+    }
+
+    #[test]
+    fn an_entry_kept_after_errors_is_dropped_after_a_week_and_a_pinned_one_that_cannot_be_read_is_no_model() {
+        let plain = config("");
+        let files: &[(&str, &str)] = &[("config.json", &plain), ("tokenizer.json", "{}"), ("chat_template.jinja", TEMPLATE)];
+        let mut fake = Fake::default().with("o/A-4bit", "qwen3", files, &["model.safetensors"]);
+        let (first, _) = run(&fake);
+        fake.repos[0].sha = Some("fedcba9876543210fedcba9876543210fedcba98".into());
+        fake.tree_fails.insert("o/A-4bit".into());
+        let night = |fake: &Fake, previous: &MlxCatalog, day: &str| {
+            build_with(fake, &curated(), previous, previous, false, day, &mut |_| {}).unwrap()
+        };
+        let (one, stats) = night(&fake, &first, "2026-11-28");
+        assert_eq!((stats.kept_after_error, one.models.len()), (1, 1));
+        assert_eq!(one.models[0].failing_since.as_deref(), Some("2026-11-28"));
+        let (still, _) = night(&fake, &one, "2026-12-04");
+        assert_eq!(still.models[0].failing_since.as_deref(), Some("2026-11-28"));
+        let (gone, stats) = night(&fake, &still, "2026-12-05");
+        assert!(gone.models.is_empty());
+        assert_eq!(stats.expired, 1);
+        fake.tree_fails.clear();
+        let (healed, _) = night(&fake, &still, "2026-12-05");
+        assert_eq!(healed.models[0].failing_since, None);
+
+        // Pinned: the list shows one, and the other, which the list does not, is asked for on its own and does not answer.
+        let pinned = MlxCurated::parse("model_types = [\"qwen3\"]\npinned = [\"o/A-4bit\", \"o/Elsewhere-4bit\"]\n").unwrap();
+        let fake = Fake::default().with("o/A-4bit", "qwen3", files, &["model.safetensors"]);
+        let (catalog, _) = build(&fake, &pinned, &MlxCatalog::empty(), &mut |_| {}).unwrap();
+        assert_eq!(catalog.models.len(), 1, "the other pinned one does not exist (the fake has no mlx_repo for it)");
+    }
+}

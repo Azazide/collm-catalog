@@ -4,18 +4,26 @@
 //! `--engine gguf` (the default) builds `catalog.json` from `curated.toml`; `--engine mlx` builds `mlx.json`, the
 //! catalog of Collm's MLX build, from `mlx.toml`. Each build of the app reads only its own file.
 //!
-//! Exit 0: the file is written. Exit 1: the run failed and the file is untouched. Exit 2: the run
-//! produced a catalog much smaller than the last one and the file is untouched (`--force` writes it).
+//! Exit 0: the file is written. Exit 1: the run failed and the file is untouched (a missing choices file, a damaged last
+//! catalog and a failed list are failures). Exit 2: the run produced a catalog much smaller than the last one, or with
+//! far fewer entries whole in their hashes or licences, and the file is untouched (`--force` writes it).
+//!
+//! The last file is read as it is; only `--refresh`, which reads everything again anyway, goes on from one that is damaged.
 
-use collm_catalog::assemble::build;
+use collm_catalog::assemble::build_with;
 use collm_catalog::hf::HttpHf;
+use collm_catalog::kept;
 use collm_catalog::mlx::{self, MlxCatalog, MlxCurated};
-use collm_catalog::model::{Catalog, RULES, check_floor, check_shrink, render};
+use collm_catalog::model::{Catalog, RULES, check_floor, check_health, check_shrink, render};
 use collm_catalog::select::Curated;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 const KEEP_RATIO: f64 = 0.7;
+/// A share of entries with every hash, or with a licence, that falls by more than this (20 points) is a failed run.
+const HEALTH_DROP: f64 = 0.2;
+/// The shrink and health guards compare with a last catalog of at least this many entries.
+const GUARD_FROM: usize = 20;
 
 /// A run that gives fewer models than this has failed, whatever the last catalog held (a good run gives
 /// about 390).
@@ -82,10 +90,37 @@ fn read_curated(path: Option<&Path>) -> Result<Curated, String> {
                 std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
             Curated::parse(&text)
         }
+        // A missing choices file is a mistake (a checkout that lost it), never a run with no pins and no exclusions.
         None => match std::fs::read_to_string("curated.toml") {
             Ok(text) => Curated::parse(&text),
-            Err(_) => Ok(Curated::default()),
+            Err(e) => Err(format!("curated.toml: {e}")),
         },
+    }
+}
+
+/// The last catalog: empty when there is no file yet, an error when the file is damaged (the run would measure itself
+/// against nothing and its guards would not hold), unless `refresh`: everything is read again then, and the file is the
+/// run's to replace.
+fn read_previous<T>(
+    path: &Path,
+    refresh: bool,
+    parse: impl Fn(&str) -> Result<T, String>,
+    empty: impl Fn() -> T,
+) -> Result<T, String> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => match parse(&text) {
+            Ok(catalog) => Ok(catalog),
+            Err(why) if refresh => {
+                eprintln!("warning: {} is damaged ({why}); everything is read again", path.display());
+                Ok(empty())
+            }
+            Err(why) => Err(format!("{} is damaged ({why}); repair it or run with --refresh", path.display())),
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            eprintln!("{} does not exist yet", path.display());
+            Ok(empty())
+        }
+        Err(e) => Err(format!("{}: {e}", path.display())),
     }
 }
 
@@ -128,15 +163,23 @@ fn main() -> ExitCode {
             return ExitCode::from(1);
         }
     };
-    let previous = std::fs::read_to_string(&args.out)
-        .map(|text| Catalog::from_text(&text))
-        .unwrap_or_else(|_| Catalog::empty());
+    let previous = match read_previous(&args.out, args.refresh, Catalog::try_from_text, Catalog::empty) {
+        Ok(previous) => previous,
+        Err(message) => {
+            eprintln!("error: {message}");
+            return ExitCode::from(1);
+        }
+    };
     eprintln!("last catalog: {} models", previous.models.len());
 
     let hf = HttpHf::new(std::env::var("HF_TOKEN").ok());
     // `--refresh` reads every repository again, and a catalog made under other rules the entries the newer
-    // rules touched (an entry carried over is not redone); the shrink guard below still measures against the file.
-    let carried = previous.carried(args.refresh);
+    // rules touched (an entry carried over is not redone); the guards below still measure against the file, and an
+    // entry whose repository fails to read is kept from it for a week (`kept.rs`).
+    let (carried, warnings) = previous.carried_checked(args.refresh);
+    for warning in warnings {
+        eprintln!("warning: {warning}");
+    }
     if !args.refresh && previous.rules != RULES {
         eprintln!(
             "the last catalog was made under rules {}, these are {RULES}: {} of {} entries carried over",
@@ -145,7 +188,7 @@ fn main() -> ExitCode {
             previous.models.len()
         );
     }
-    let (mut catalog, stats) = match build(&hf, &curated, &carried, &mut |line| eprintln!("{line}"))
+    let (mut catalog, stats) = match build_with(&hf, &curated, &carried, &previous, &kept::today(), &mut |line| eprintln!("{line}"))
     {
         Ok(done) => done,
         Err(e) => {
@@ -155,19 +198,22 @@ fn main() -> ExitCode {
     };
 
     eprintln!(
-        "listed {} (unreadable {}), looked into {}: read {}, reused {}, kept after an error {}, failed {}",
+        "listed {} (unreadable {}), looked into {}: read {}, reused {}, kept after an error {}, expired {}, failed {}",
         stats.listed,
         stats.unreadable,
         stats.examined,
         stats.fetched,
         stats.reused,
         stats.kept_after_error,
+        stats.expired,
         stats.failed
     );
     for (reason, count) in &stats.rejected {
         eprintln!("  left out {count}: {}", reason.text());
     }
 
+    // Measured before the malformed are left out: a missing hash is what drops an entry, and the drop is the signal.
+    let health = catalog.health();
     for (name, problems) in catalog.drop_malformed() {
         eprintln!("left out {name}: {}", problems.join("; "));
     }
@@ -179,6 +225,13 @@ fn main() -> ExitCode {
     }
     if !args.force
         && let Err(why) = check_shrink(previous.models.len(), catalog.models.len(), KEEP_RATIO)
+    {
+        eprintln!("refused: {why}");
+        return ExitCode::from(2);
+    }
+    if !args.force
+        && previous.models.len() >= GUARD_FROM
+        && let Err(why) = check_health(previous.health(), health, HEALTH_DROP)
     {
         eprintln!("refused: {why}");
         return ExitCode::from(2);
@@ -208,12 +261,21 @@ fn run_mlx(args: &Args) -> ExitCode {
             return ExitCode::from(1);
         }
     };
-    let previous = std::fs::read_to_string(&args.out)
-        .map(|text| MlxCatalog::from_text(&text))
-        .unwrap_or_else(|_| MlxCatalog::empty());
+    let previous = match read_previous(&args.out, args.refresh, MlxCatalog::try_from_text, MlxCatalog::empty) {
+        Ok(previous) => previous,
+        Err(message) => {
+            eprintln!("error: {message}");
+            return ExitCode::from(1);
+        }
+    };
     eprintln!("last MLX catalog: {} models", previous.models.len());
     let hf = HttpHf::new(std::env::var("HF_TOKEN").ok());
-    let carried = previous.carried(args.refresh);
+    // The architectures the choices file lists count as known to a change of rules that names them (`model::reread_checked`).
+    let known: Vec<String> = curated.model_types.iter().chain(&curated.vision_model_types).cloned().collect();
+    let (carried, warnings) = previous.carried_checked(args.refresh, &known);
+    for warning in warnings {
+        eprintln!("warning: {warning}");
+    }
     if !args.refresh && previous.rules != mlx::RULES {
         eprintln!(
             "the last MLX catalog was made under rules {}, these are {}: {} of {} entries carried over",
@@ -223,7 +285,8 @@ fn run_mlx(args: &Args) -> ExitCode {
             previous.models.len()
         );
     }
-    let (mut catalog, stats) = match mlx::build(&hf, &curated, &carried, &mut |line| eprintln!("{line}")) {
+    let (mut catalog, stats) =
+        match mlx::build_with(&hf, &curated, &carried, &previous, args.refresh, &kept::today(), &mut |line| eprintln!("{line}")) {
         Ok(done) => done,
         Err(e) => {
             eprintln!("error: {e}");
@@ -231,8 +294,17 @@ fn run_mlx(args: &Args) -> ExitCode {
         }
     };
     eprintln!(
-        "listed {} (unreadable {}), looked into {}: read {}, reused {}, kept after an error {}, failed {}",
-        stats.listed, stats.unreadable, stats.examined, stats.fetched, stats.reused, stats.kept_after_error, stats.failed
+        "listed {} (unreadable {}), looked into {}: read {}, reused {}, kept after an error {}, expired {}, failed {}; \
+         other quantizations carried over for {} families",
+        stats.listed,
+        stats.unreadable,
+        stats.examined,
+        stats.fetched,
+        stats.reused,
+        stats.kept_after_error,
+        stats.expired,
+        stats.failed,
+        stats.families_carried
     );
     for (reason, count) in &stats.rejected {
         eprintln!("  left out {count}: {}", reason.text());
@@ -240,12 +312,16 @@ fn run_mlx(args: &Args) -> ExitCode {
     for repo in catalog.apply_marks(&curated.marks) {
         eprintln!("marked but not in the catalog: {repo}");
     }
+    let health = catalog.health();
     for (name, problems) in catalog.drop_malformed() {
         eprintln!("left out {name}: {}", problems.join("; "));
     }
     if !args.force
         && let Err(why) = check_floor(catalog.models.len(), MIN_MLX_MODELS)
             .and_then(|()| check_shrink(previous.models.len(), catalog.models.len(), KEEP_RATIO))
+            .and_then(|()| {
+                if previous.models.len() >= GUARD_FROM { check_health(previous.health(), health, HEALTH_DROP) } else { Ok(()) }
+            })
     {
         eprintln!("refused: {why}");
         return ExitCode::from(2);

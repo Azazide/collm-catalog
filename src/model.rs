@@ -2,8 +2,10 @@
 //! The shape of `catalog.json`, the one file Collm reads.
 //!
 //! A change to a field name or meaning bumps [`FORMAT`]; the app refuses a file whose `format` it
-//! does not know rather than guessing.
+//! does not know rather than guessing. A field added that the app may ignore (`downloads_all_time`, `params`,
+//! `active_params`, `safety`, `failing_since`) is optional and does not.
 
+use crate::safety::Safety;
 use serde::{Deserialize, Serialize};
 
 pub const FORMAT: u32 = 1;
@@ -12,8 +14,9 @@ pub const FORMAT: u32 = 1;
 /// or not a model, what a description is, what a template taking tools is). An entry carried over from
 /// a catalog made under other rules is read again, so a change to a rule reaches every model at the
 /// next run and not only those whose repository changed. Bump it with any such change, and say in
-/// [`RULE_CHANGES`] what it touched. The app ignores it: it reads `format` and `models`.
-pub const RULES: u32 = 7;
+/// [`RULE_CHANGES`] what it touched. The app ignores it: it reads `format` and `models`. Version 8 added the fields read in a
+/// full read (`params`, `safety`, ...) and names no change, so every entry is read once more.
+pub const RULES: u32 = 8;
 
 /// What each version of [`RULES`] changed (see [`Touched`]). Versions not named here touched every entry.
 pub const RULE_CHANGES: &[(u32, Touched)] = &[];
@@ -39,12 +42,15 @@ pub enum Reread {
 }
 
 impl Reread {
-    /// Whether an entry of `architecture` is read again.
+    /// Whether an entry of `architecture` is read again. An entry that names none (an old one, or a projector's) cannot be
+    /// told from the rest, so a change to any architecture reads it again.
     pub fn covers(&self, architecture: &str) -> bool {
         match self {
             Reread::Nothing => false,
             Reread::Every => true,
-            Reread::Architectures(names) => names.iter().any(|name| name.eq_ignore_ascii_case(architecture)),
+            Reread::Architectures(names) => {
+                architecture.is_empty() || names.iter().any(|name| name.eq_ignore_ascii_case(architecture))
+            }
         }
     }
 }
@@ -74,6 +80,48 @@ pub fn reread(made_under: u32, now: u32, changes: &[(u32, Touched)]) -> Reread {
     Reread::Architectures(names)
 }
 
+/// As [`reread`], but an architecture a change names that is neither in `known` (the entries' own, the curated lists') nor
+/// spelt as one of them is taken for a mistake (a typo, a GGUF name written for the MLX file): reading only the entries it
+/// matches would read none, so every entry is read again, and the warning says which name it was.
+pub fn reread_checked(made_under: u32, now: u32, changes: &[(u32, Touched)], known: &[String]) -> (Reread, Vec<String>) {
+    match reread(made_under, now, changes) {
+        Reread::Architectures(names) => {
+            let unknown: Vec<&str> =
+                names.iter().copied().filter(|name| !known.iter().any(|k| k.eq_ignore_ascii_case(name))).collect();
+            if unknown.is_empty() {
+                (Reread::Architectures(names), Vec::new())
+            } else {
+                let warning = format!(
+                    "RULE_CHANGES names {} that no entry or curated list has: every entry is read again",
+                    unknown.join(", ")
+                );
+                (Reread::Every, vec![warning])
+            }
+        }
+        other => (other, Vec::new()),
+    }
+}
+
+/// The entries a run starts from: `models` less those to be read again (all of them by request, else what
+/// [`reread_checked`] says), and the warnings it gave. `known` adds the architectures a curated list names to those of the entries.
+pub fn carry<M: Clone>(
+    models: &[M],
+    architecture: impl Fn(&M) -> &str,
+    refresh: bool,
+    made_under: u32,
+    now: u32,
+    changes: &[(u32, Touched)],
+    known: &[String],
+) -> (Vec<M>, Vec<String>) {
+    if refresh {
+        return (Vec::new(), Vec::new());
+    }
+    let mut every: Vec<String> = known.to_vec();
+    every.extend(models.iter().map(|m| architecture(m).to_string()).filter(|a| !a.is_empty()));
+    let (again, warnings) = reread_checked(made_under, now, changes, &every);
+    (models.iter().filter(|m| !again.covers(architecture(m))).cloned().collect(), warnings)
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Catalog {
     pub format: u32,
@@ -95,13 +143,19 @@ impl Catalog {
     /// What the next run starts from: this catalog's models, less those to be read again: every one
     /// by request (`refresh`), or those a newer version of the [`RULES`] touched ([`reread`]).
     pub fn carried(&self, refresh: bool) -> Catalog {
-        if refresh {
-            return Catalog::empty();
-        }
-        let again = reread(self.rules, RULES, RULE_CHANGES);
+        self.carried_checked(refresh).0
+    }
+
+    /// As [`Catalog::carried`], with the warnings about a change that names an architecture nothing has.
+    pub fn carried_checked(&self, refresh: bool) -> (Catalog, Vec<String>) {
+        self.carried_under(refresh, RULES, RULE_CHANGES)
+    }
+
+    fn carried_under(&self, refresh: bool, now: u32, changes: &[(u32, Touched)]) -> (Catalog, Vec<String>) {
+        let (models, warnings) = carry(&self.models, |m| m.architecture.as_str(), refresh, self.rules, now, changes, &[]);
         let mut carried = Catalog::empty();
-        carried.models = self.models.iter().filter(|m| !again.covers(&m.architecture)).cloned().collect();
-        carried
+        carried.models = models;
+        (carried, warnings)
     }
 
     /// Takes out the models whose data is not well formed (see [`Model::problems`]) and says which,
@@ -127,15 +181,70 @@ impl Catalog {
     /// The catalog a file holds, or an empty one when the text is not a catalog of this format: a
     /// damaged or foreign file costs a full read of Hugging Face, nothing more.
     pub fn from_text(text: &str) -> Catalog {
+        Catalog::try_from_text(text).unwrap_or_else(|_| Catalog::empty())
+    }
+
+    /// The catalog a file holds, or why it is not one: the run stops on a damaged last file (it would measure
+    /// itself against nothing), unless it reads everything again anyway (`--refresh`).
+    pub fn try_from_text(text: &str) -> Result<Catalog, String> {
         match serde_json::from_str::<Catalog>(text) {
-            Ok(catalog) if catalog.format == FORMAT => catalog,
-            _ => Catalog::empty(),
+            Ok(catalog) if catalog.format == FORMAT => Ok(catalog),
+            Ok(catalog) => Err(format!("format {} is not the {FORMAT} this program writes", catalog.format)),
+            Err(e) => Err(e.to_string()),
         }
+    }
+
+    /// What share of the entries have a SHA-256 on every file and a licence (`None` for no entries).
+    pub fn health(&self) -> Option<Health> {
+        Health::of(self.models.iter().map(|m| (m.all_hashed(), m.license.is_some())))
     }
 }
 
+/// How whole the data of a catalog is: the shares of its entries with a SHA-256 on every file and with a licence. A run
+/// that makes either much lower than the last file did is a failed read, not news (Hugging Face stopped saying the
+/// hashes, a card's format changed), whatever the number of entries.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Health {
+    pub hashed: f64,
+    pub licensed: f64,
+}
+
+impl Health {
+    /// From one `(hashed, licensed)` pair per entry.
+    pub fn of(entries: impl Iterator<Item = (bool, bool)>) -> Option<Health> {
+        let (mut total, mut hashed, mut licensed) = (0usize, 0usize, 0usize);
+        for (h, l) in entries {
+            total += 1;
+            hashed += usize::from(h);
+            licensed += usize::from(l);
+        }
+        (total > 0).then(|| Health { hashed: hashed as f64 / total as f64, licensed: licensed as f64 / total as f64 })
+    }
+}
+
+/// `Err` when a share fell by more than `points` (a fraction: 0.2 is 20 points) against the last catalog's. Nothing to
+/// compare with is no failure.
+pub fn check_health(previous: Option<Health>, next: Option<Health>, points: f64) -> Result<(), String> {
+    let (Some(previous), Some(next)) = (previous, next) else { return Ok(()) };
+    for (what, before, after) in [
+        ("SHA-256 on every file", previous.hashed, next.hashed),
+        ("a licence", previous.licensed, next.licensed),
+    ] {
+        if before - after > points + 1e-9 {
+            return Err(format!(
+                "{:.0}% of the new catalog's entries have {what} against {:.0}% of the last one's; \
+                 a fall of more than {:.0} points is taken for a failed run (use --force to publish it)",
+                after * 100.0,
+                before * 100.0,
+                points * 100.0
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// One Hugging Face repository that holds GGUF chat models.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Model {
     /// The repository, `owner/name`: `unsloth/gemma-4-12b-it-GGUF`. Two owners may name a repository the
     /// same, so the name alone does not tell models apart.
@@ -149,6 +258,9 @@ pub struct Model {
     pub description: String,
     /// Downloads over the last 30 days, as Hugging Face counts them.
     pub downloads: u64,
+    /// Downloads since the repository was made; left out when Hugging Face did not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub downloads_all_time: Option<u64>,
     pub likes: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub created_at: Option<String>,
@@ -179,9 +291,28 @@ pub struct Model {
     pub drafts: Vec<File>,
     /// Vision projectors (`mmproj-…`).
     pub mmproj_models: Vec<File>,
+    /// The model's parameters, from the header of its first file (`gguf.total`); left out for a repository whose summary is a
+    /// projector's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub params: Option<u64>,
+    /// The parameters a mixture of experts reads per token, when its name states them (`safety::active_params`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_params: Option<u64>,
+    /// What the repository holds that can run code, and what the scan and the licence say (`safety.rs`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub safety: Option<Safety>,
+    /// The day (UTC, `YYYY-MM-DD`) the entry was first kept after an error reading its repository; an entry kept for
+    /// [`crate::kept::KEPT_DAYS`] days is dropped. Left out while the repository reads well. The app ignores it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failing_since: Option<String>,
 }
 
 impl Model {
+    /// Whether every file has a well formed SHA-256.
+    pub fn all_hashed(&self) -> bool {
+        self.quants.iter().chain(&self.drafts).chain(&self.mmproj_models).all(File::is_hashed)
+    }
+
     pub fn repo_id(&self) -> String {
         self.model_name.clone()
     }
@@ -255,6 +386,10 @@ pub struct File {
 }
 
 impl File {
+    pub fn is_hashed(&self) -> bool {
+        self.sha256.as_deref().is_some_and(|h| h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit()))
+    }
+
     /// What is wrong with the file, given the address every file of its model starts with.
     fn problem(&self, at: &str) -> Option<String> {
         if self.model_id.is_empty() {

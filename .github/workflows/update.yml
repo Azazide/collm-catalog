@@ -20,12 +20,14 @@ concurrency:
 jobs:
   update:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 100
     steps:
-      # Actions are pinned to a commit, not a tag a maintainer can move. The token is not left in the
-      # checkout: the one step that pushes is given it, and no step that builds code has it.
+      # Actions are pinned to a commit, not a tag a maintainer can move. The checkout is main itself, not the commit the
+      # event named: a queued run would otherwise start from a main that has moved on. The token is not left in the
+      # checkout: the steps that push are given it, and no step that builds code has it.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          ref: main
           persist-credentials: false
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
@@ -38,11 +40,18 @@ jobs:
       - name: Build
         run: cargo build --release --locked
 
-      # Exit code 2 means the new catalog is far smaller than the last, or has fewer than 200 models: the
-      # job fails and nothing is pushed. Unchanged repositories are carried over; a change to the rules
-      # (`RULES` in model.rs) makes the program read every one again by itself, and so does a run on
-      # request and every Sunday.
+      # Exit code 2 means the new catalog is far smaller than the last, has fewer than 200 models, or has far fewer entries
+      # with every hash or with a licence: the step fails and nothing is pushed. Unchanged repositories are carried over; a
+      # change to the rules (`RULES` in model.rs) makes the program read again every entry the change touched (every one
+      # unless `RULE_CHANGES` names the architectures), and so does a run on request and every Sunday. An entry whose
+      # repository cannot be read stays for a week at most.
+      #
+      # Each catalog has a step of its own, with its own time limit, and is committed and pushed as soon as it is built, so a
+      # slow or failed one does not lose the other. A failed step does not stop the next, and the last step fails the job.
       - name: Build the catalog
+        id: gguf
+        continue-on-error: true
+        timeout-minutes: 40
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
           REFRESH: ${{ inputs.refresh }}
@@ -51,11 +60,17 @@ jobs:
           if [ "$REFRESH" = "true" ] || [ "$(date -u +%u)" = "7" ]; then flags="--refresh"; fi
           ./target/release/collm-catalog --out catalog.json $flags
 
-      # The MLX build's catalog, from mlx.toml. A failed run leaves the last mlx.json as it was and does not stop the
-      # GGUF catalog from being published.
+      - name: Publish the catalog
+        if: steps.gguf.outcome == 'success'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: scripts/publish-catalog.sh "Update catalog" catalog.json
+
+      # The MLX build's catalog, from mlx.toml.
       - name: Build the MLX catalog
         id: mlx
         continue-on-error: true
+        timeout-minutes: 45
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
           REFRESH: ${{ inputs.refresh }}
@@ -64,17 +79,15 @@ jobs:
           if [ "$REFRESH" = "true" ] || [ "$(date -u +%u)" = "7" ]; then flags="--refresh"; fi
           ./target/release/collm-catalog --engine mlx --out mlx.json $flags
 
-      - name: Commit the change
+      - name: Publish the MLX catalog
+        if: steps.mlx.outcome == 'success'
         env:
           GITHUB_TOKEN: ${{ github.token }}
+        run: scripts/publish-catalog.sh "Update MLX catalog" mlx.json
+
+      # A catalog that could not be built is left as it was, and the job says so: a green job would hide a file that grows stale.
+      - name: Fail if a catalog could not be built
+        if: always() && (steps.gguf.outcome == 'failure' || steps.mlx.outcome == 'failure')
         run: |
-          if [ -z "$(git status --porcelain -- catalog.json mlx.json)" ]; then
-            echo "The catalog has not changed."
-            exit 0
-          fi
-          git config user.name "collm-catalog"
-          git config user.email "catalog@users.noreply.github.com"
-          git add catalog.json
-          [ ! -f mlx.json ] || git add mlx.json
-          git commit -m "Update catalog"
-          git push "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:main
+          echo "::error::The GGUF catalog step ${{ steps.gguf.outcome }}, the MLX catalog step ${{ steps.mlx.outcome }}."
+          exit 1

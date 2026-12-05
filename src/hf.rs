@@ -52,6 +52,37 @@ pub struct GgufInfo {
     /// Only the single-repository answer carries it; the list leaves it out.
     #[serde(default)]
     pub chat_template: Option<String>,
+    /// The parameters of the first GGUF file, as Hugging Face counts them (what a projector's summary says is not the model's).
+    #[serde(default)]
+    pub total: Option<u64>,
+}
+
+/// What Hugging Face reads from the weights of a repository in safetensors (asked for in the MLX list).
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct SafetensorsInfo {
+    /// All parameters, quantized ones counted as the weights they hold.
+    #[serde(default)]
+    pub total: Option<u64>,
+}
+
+/// One file Hugging Face's security scan has something to say about.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct FileIssue {
+    #[serde(default)]
+    pub path: String,
+    /// `unsafe`, `suspicious`, `caution`, or `error` when the scan itself could not read the file.
+    #[serde(default)]
+    pub level: String,
+}
+
+/// Hugging Face's security scan of a whole repository (`securityRepoStatus`). Only a single-repository answer asked with
+/// `securityStatus=true` carries it; the list never does.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct RepoSecurity {
+    #[serde(default, rename = "scansDone")]
+    pub scans_done: bool,
+    #[serde(default, rename = "filesWithIssues")]
+    pub files_with_issues: Vec<FileIssue>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -88,6 +119,9 @@ pub struct Repo {
     pub downloads: u64,
     #[serde(default)]
     pub likes: u64,
+    /// Downloads since the repository was made (`downloadsAllTime`); `downloads` is the last 30 days.
+    #[serde(default, rename = "downloadsAllTime")]
+    pub downloads_all_time: Option<u64>,
     #[serde(default)]
     pub sha: Option<String>,
     #[serde(default, rename = "createdAt")]
@@ -111,6 +145,12 @@ pub struct Repo {
     /// Only the MLX list asks for it.
     #[serde(default)]
     pub config: Option<RepoConfig>,
+    /// Only the MLX list asks for it.
+    #[serde(default)]
+    pub safetensors: Option<SafetensorsInfo>,
+    /// Only a single-repository answer asked with `securityStatus=true` has it.
+    #[serde(default, rename = "securityRepoStatus")]
+    pub security_repo_status: Option<RepoSecurity>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -164,6 +204,11 @@ pub trait Hf {
     fn mlx_search(&self, author: &str, _text: &str) -> Result<Vec<Repo>, HfError> {
         Err(HfError(format!("this source has no search of {author}")))
     }
+    /// Hugging Face's security scan of the repository, when the answer does not already carry it (`Repo::security_repo_status`).
+    /// `None` when it was not scanned or cannot be asked: the entry then says `unknown`, never `safe`.
+    fn security(&self, _id: &str) -> Result<Option<RepoSecurity>, HfError> {
+        Ok(None)
+    }
     /// A small file of the repository at `rev` (a configuration, a tokenizer's text), whole: `None` when
     /// there is none, an error when it is larger than `limit` bytes.
     fn small_file(&self, id: &str, _rev: &str, path: &str, _limit: u64) -> Result<Option<Vec<u8>>, HfError> {
@@ -179,9 +224,11 @@ pub trait Hf {
 const API: &str = "https://huggingface.co/api/models";
 const EXPAND: &str = "expand[]=gguf&expand[]=cardData&expand[]=likes&expand[]=downloads\
 &expand[]=createdAt&expand[]=lastModified&expand[]=sha&expand[]=pipeline_tag&expand[]=tags\
-&expand[]=gated&expand[]=disabled&expand[]=private";
-/// The MLX list also asks for what Hugging Face reads from `config.json` (the architecture).
-const MLX_EXPAND: &str = "expand[]=config";
+&expand[]=gated&expand[]=disabled&expand[]=private&expand[]=downloadsAllTime";
+/// The MLX list also asks for what Hugging Face reads from `config.json` (the architecture) and the weights' parameters.
+const MLX_EXPAND: &str = "expand[]=config&expand[]=safetensors";
+/// A single-repository answer also carries the security scan when asked so (the list ignores it).
+const SECURITY: &str = "securityStatus=true";
 const PAGE_SIZE: usize = 1000;
 /// A README is read for its first paragraph; more than this is never needed and never wanted.
 const README_LIMIT: u64 = 200_000;
@@ -355,7 +402,7 @@ impl Hf for HttpHf {
     }
 
     fn mlx_repo(&self, id: &str) -> Result<Repo, HfError> {
-        self.json(&format!("{API}/{}?{EXPAND}&{MLX_EXPAND}", encode_path(id)))
+        self.json(&format!("{API}/{}?{EXPAND}&{MLX_EXPAND}&{SECURITY}", encode_path(id)))
     }
 
     fn mlx_search(&self, author: &str, text: &str) -> Result<Vec<Repo>, HfError> {
@@ -394,7 +441,12 @@ impl Hf for HttpHf {
     }
 
     fn repo(&self, id: &str) -> Result<Repo, HfError> {
-        self.json(&format!("{API}/{}?{EXPAND}", encode_path(id)))
+        self.json(&format!("{API}/{}?{EXPAND}&{SECURITY}", encode_path(id)))
+    }
+
+    fn security(&self, id: &str) -> Result<Option<RepoSecurity>, HfError> {
+        let repo: Repo = self.json(&format!("{API}/{}?expand[]=sha&{SECURITY}", encode_path(id)))?;
+        Ok(repo.security_repo_status)
     }
 
     fn tree(&self, id: &str, rev: &str) -> Result<Vec<TreeEntry>, HfError> {
@@ -527,5 +579,23 @@ mod tests {
         assert_eq!(many.license().as_deref(), Some("apache-2.0"));
         assert_eq!(none.license(), None);
         assert_eq!(odd.license(), None);
+    }
+
+    #[test]
+    fn the_counts_the_sizes_and_the_scan_are_read_from_the_names_hugging_face_gives_them() {
+        let repo: Repo = serde_json::from_str(
+            r#"{"id":"a/b","downloads":3,"downloadsAllTime":30,"gguf":{"total":27320697856,"architecture":"qwen35"},
+                "safetensors":{"parameters":{"U32":1},"total":30532122624},
+                "securityRepoStatus":{"scansDone":true,"filesWithIssues":[{"path":"m.bin","level":"unsafe"}]}}"#,
+        )
+        .unwrap();
+        assert_eq!((repo.downloads, repo.downloads_all_time), (3, Some(30)));
+        assert_eq!(repo.gguf.and_then(|g| g.total), Some(27_320_697_856));
+        assert_eq!(repo.safetensors.and_then(|s| s.total), Some(30_532_122_624));
+        let scan = repo.security_repo_status.unwrap();
+        assert!(scan.scans_done);
+        assert_eq!((scan.files_with_issues[0].path.as_str(), scan.files_with_issues[0].level.as_str()), ("m.bin", "unsafe"));
+        let bare: Repo = serde_json::from_str(r#"{"id":"a/b"}"#).unwrap();
+        assert!(bare.downloads_all_time.is_none() && bare.safetensors.is_none() && bare.security_repo_status.is_none());
     }
 }

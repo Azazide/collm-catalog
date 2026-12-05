@@ -2,11 +2,13 @@
 //! The whole run against answers recorded from Hugging Face (`tests/fixtures`), with the requests
 //! it makes counted.
 
-use collm_catalog::assemble::{Stats, build};
-use collm_catalog::hf::{Hf, HfError, ListPage, Repo, TreeEntry};
+use collm_catalog::assemble::{Stats, build, build_with};
+use collm_catalog::hf::{FileIssue, Hf, HfError, ListPage, Repo, RepoSecurity, TreeEntry};
 use collm_catalog::model::{
-    Catalog, FORMAT, File, Model, RULES, check_floor, check_shrink, render,
+    Catalog, FORMAT, File, Health, Model, RULES, Touched, carry, check_floor, check_health, check_shrink, render,
+    reread_checked,
 };
+use collm_catalog::safety::{LicenseClass, Scan};
 use collm_catalog::select::{Curated, Reason};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -35,6 +37,8 @@ struct Fake {
     tree_fails: HashSet<String>,
     /// The start of a file, by the end of its address.
     heads: HashMap<String, Vec<u8>>,
+    /// The security scan of a repository, for the ones whose answer does not carry it.
+    security: HashMap<String, RepoSecurity>,
 }
 
 impl Fake {
@@ -131,6 +135,11 @@ impl Hf for Fake {
     fn readme(&self, id: &str, _rev: &str) -> Result<Option<String>, HfError> {
         self.calls.borrow_mut().push(format!("readme:{id}"));
         Ok(self.readmes.get(id).cloned())
+    }
+
+    fn security(&self, id: &str) -> Result<Option<RepoSecurity>, HfError> {
+        self.calls.borrow_mut().push(format!("security:{id}"));
+        Ok(self.security.get(id).cloned())
     }
 
     fn file_head(&self, url: &str, _len: u64) -> Result<Option<Vec<u8>>, HfError> {
@@ -976,6 +985,7 @@ fn good_model() -> Model {
         quants: vec![good_file("m-Q4")],
         drafts: vec![good_file("mtp-m")],
         mmproj_models: vec![good_file("mmproj-m")],
+        ..Model::default()
     }
 }
 
@@ -1194,4 +1204,218 @@ fn an_inkling_file_of_the_old_layout_is_left_out_and_a_repository_of_only_those_
     assert_eq!(stats.rejected.get(&Reason::NoWholeFile), Some(&1));
     assert!(fake.called("head:").iter().all(|c| !c.contains("plain-Q4_K_M")), "other models are not probed");
     assert!(names(&catalog).contains(&"o/other".to_string()));
+}
+
+const TEMPLATE: &str = "{% for m in messages %}{{ m }}{% endfor %}";
+const DAY: &str = "2026-12-05";
+
+/// A synthetic repository of one weights file that Hugging Face gave sizes for.
+fn sized(id: &str, total: u64, all_time: u64) -> Repo {
+    let mut repo = bare(id, &["license:apache-2.0"], "qwen3moe", Some(TEMPLATE));
+    repo.downloads_all_time = Some(all_time);
+    repo.gguf.as_mut().unwrap().total = Some(total);
+    repo
+}
+
+fn tree_of(paths: &[&str]) -> Vec<TreeEntry> {
+    let oid = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
+    let entries: Vec<String> = paths
+        .iter()
+        .map(|p| {
+            if p.ends_with(".gguf") {
+                format!(r#"{{"type":"file","path":"{p}","size":4000000000,"lfs":{{"oid":"{oid}","size":4000000000}}}}"#)
+            } else {
+                format!(r#"{{"type":"file","path":"{p}","size":10}}"#)
+            }
+        })
+        .collect();
+    serde_json::from_str(&format!("[{}]", entries.join(","))).unwrap()
+}
+
+#[test]
+fn a_full_read_takes_the_all_time_downloads_the_sizes_and_the_safety_block() {
+    let mut fake = synthetic(vec![
+        sized("o/Moe-30B-A3B-GGUF", 30_532_122_624, 9_000),
+        sized("o/Dense-8B-GGUF", 8_000_000_000, 70),
+    ]);
+    fake.security.insert(
+        "o/Moe-30B-A3B-GGUF".into(),
+        RepoSecurity { scans_done: true, files_with_issues: vec![] },
+    );
+    fake.trees.insert("o/Dense-8B-GGUF".into(), tree_of(&["m-Q4.gguf", "modeling_x.py", "pytorch_model.bin"]));
+    let (catalog, _, _) = run(&fake, &Curated::default(), &Catalog::empty());
+    let moe = find(&catalog, "o/Moe-30B-A3B-GGUF");
+    assert_eq!(moe.downloads_all_time, Some(9_000));
+    assert_eq!(moe.params, Some(30_532_122_624));
+    assert_eq!(moe.active_params, Some(3_000_000_000), "the name says A3B and the model is a mixture of experts");
+    let safety = moe.safety.expect("a full read states it");
+    assert_eq!((safety.code, safety.pickle, safety.scan, safety.license), (false, false, Scan::Safe, LicenseClass::Open));
+    let dense = find(&catalog, "o/Dense-8B-GGUF");
+    assert_eq!(dense.active_params, None, "its name states no active size");
+    let safety = dense.safety.unwrap();
+    assert!(safety.code && safety.pickle, "a .py file and a .bin lie in the tree");
+    assert_eq!(safety.scan, Scan::Unknown, "no scan was available");
+    let text = render(&catalog);
+    assert!(text.contains(r#""downloads_all_time":9000"#) && text.contains(r#""safety":{"code":false,"pickle":false,"scan":"safe","license":"open"}"#), "{text}");
+    assert_eq!(Catalog::from_text(&text), catalog);
+    assert_eq!(render(&catalog), text, "the same every time");
+}
+
+#[test]
+fn a_repository_the_scan_flags_is_left_out_and_a_scan_that_only_cautions_is_unknown() {
+    let mut fake = synthetic(vec![sized("o/Bad-GGUF", 7_000_000_000, 1), sized("o/Odd-GGUF", 7_000_000_000, 1)]);
+    let issue = |level: &str| FileIssue { path: "m.gguf".into(), level: level.into() };
+    fake.security.insert("o/Bad-GGUF".into(), RepoSecurity { scans_done: true, files_with_issues: vec![issue("unsafe")] });
+    fake.security.insert("o/Odd-GGUF".into(), RepoSecurity { scans_done: true, files_with_issues: vec![issue("caution")] });
+    let (catalog, stats, _) = run(&fake, &Curated::default(), &Catalog::empty());
+    assert_eq!(names(&catalog), ["o/Odd-GGUF"]);
+    assert_eq!(stats.rejected.get(&Reason::Flagged), Some(&1));
+    assert_eq!(find(&catalog, "o/Odd-GGUF").safety.unwrap().scan, Scan::Unknown);
+}
+
+#[test]
+fn an_unchanged_repository_renews_the_all_time_downloads_and_keeps_what_the_full_read_found() {
+    let mut fake = synthetic(vec![sized("o/Moe-30B-A3B-GGUF", 30_532_122_624, 9_000)]);
+    fake.security.insert("o/Moe-30B-A3B-GGUF".into(), RepoSecurity { scans_done: true, files_with_issues: vec![] });
+    let (first, _, _) = run(&fake, &Curated::default(), &Catalog::empty());
+    fake.calls.borrow_mut().clear();
+    fake.pages[0][0].downloads_all_time = Some(9_500);
+    let (second, stats, _) = run(&fake, &Curated::default(), &first);
+    assert_eq!(stats.reused, 1);
+    assert!(fake.called("security:").is_empty(), "the scan is not asked again for an unchanged repository");
+    let model = find(&second, "o/Moe-30B-A3B-GGUF");
+    assert_eq!(model.downloads_all_time, Some(9_500));
+    assert_eq!(model.safety, find(&first, "o/Moe-30B-A3B-GGUF").safety);
+    // A list that does not say it leaves the last count.
+    fake.pages[0][0].downloads_all_time = None;
+    let (third, _, _) = run(&fake, &Curated::default(), &second);
+    assert_eq!(find(&third, "o/Moe-30B-A3B-GGUF").downloads_all_time, Some(9_500));
+}
+
+#[test]
+fn an_entry_kept_after_errors_counts_its_days_and_is_dropped_after_a_week() {
+    let mut fake = Fake::recorded();
+    let (first, _, _) = run(&fake, &Curated::default(), &Catalog::empty());
+    assert!(first.models.iter().all(|m| m.failing_since.is_none()));
+    fake.set_sha(GEMMA, "0123456789abcdef0123456789abcdef01234567");
+    fake.tree_fails.insert(GEMMA.into());
+    fn night(fake: &Fake, previous: &Catalog, day: &str) -> (Catalog, Stats, Vec<String>) {
+        let mut log = Vec::new();
+        let (catalog, stats) = build_with(fake, &Curated::default(), previous, previous, day, &mut |l| log.push(l)).unwrap();
+        (catalog, stats, log)
+    }
+    let (one, stats, _) = night(&fake, &first, "2026-11-28");
+    assert_eq!(stats.kept_after_error, 1);
+    assert_eq!(find(&one, GEMMA).failing_since.as_deref(), Some("2026-11-28"));
+    assert!(render(&one).contains(r#""failing_since":"2026-11-28""#));
+    let (six, _, _) = night(&fake, &one, "2026-12-04");
+    assert_eq!(find(&six, GEMMA).failing_since.as_deref(), Some("2026-11-28"), "the first day stays");
+    let (gone, stats, log) = night(&fake, &six, "2026-12-05");
+    assert!(!names(&gone).contains(&GEMMA.to_string()), "seven days of failures");
+    assert_eq!((stats.expired, stats.kept_after_error), (1, 0));
+    assert!(log.iter().any(|l| l.contains(GEMMA) && l.contains("2026-11-28")), "{log:?}");
+    // The repository reads again: the count is cleared.
+    fake.tree_fails.clear();
+    let (healed, stats, _) = night(&fake, &six, "2026-12-05");
+    assert_eq!(stats.fetched, 1);
+    assert_eq!(find(&healed, GEMMA).failing_since, None);
+}
+
+#[test]
+fn an_entry_chosen_for_a_new_read_that_fails_is_kept_from_the_last_catalog_not_lost() {
+    let mut fake = Fake::recorded();
+    let (first, _, _) = run(&fake, &Curated::default(), &Catalog::empty());
+    fake.tree_fails.insert(GEMMA.into());
+    // Everything is read again (`--refresh` carries nothing), but the last catalog still stands behind a failed read.
+    let mut log = Vec::new();
+    let (catalog, stats) =
+        build_with(&fake, &Curated::default(), &Catalog::empty(), &first, DAY, &mut |l| log.push(l)).unwrap();
+    assert!(names(&catalog).contains(&GEMMA.to_string()), "{log:?}");
+    assert_eq!(stats.kept_after_error, 1);
+}
+
+#[test]
+fn a_pinned_repository_the_list_shows_is_not_asked_for_on_its_own_and_one_it_does_not_is() {
+    let mut fake = Fake::recorded();
+    fake.details.insert("pinned/only-here".into(), bare("pinned/only-here", &[], "llama", Some(TEMPLATE)));
+    fake.trees.insert("pinned/only-here".into(), fake.trees[GEMMA].clone());
+    let curated = Curated { pinned: vec![GEMMA.into(), "pinned/only-here".into()], ..Curated::default() };
+    let (catalog, _, _) = run(&fake, &curated, &Catalog::empty());
+    assert!(names(&catalog).contains(&"pinned/only-here".to_string()));
+    assert!(names(&catalog).contains(&GEMMA.to_string()));
+    assert!(fake.called("repo:").contains(&"repo:pinned/only-here".to_string()), "the list does not show it");
+    // A night later, with the catalog as the last one: the pinned repository the list shows costs nothing of its own.
+    fake.calls.borrow_mut().clear();
+    let (again, _) = build(&fake, &curated, &catalog, &mut |_| {}).unwrap();
+    assert_eq!(names(&again), names(&catalog));
+    assert!(!fake.called("repo:").contains(&format!("repo:{GEMMA}")), "{:?}", fake.called("repo:"));
+    assert!(fake.called("repo:").contains(&"repo:pinned/only-here".to_string()));
+    assert!(!fake.called("tree:").iter().any(|c| c.starts_with(&format!("tree:{GEMMA}@"))), "nothing read again");
+}
+
+#[test]
+fn a_rules_change_that_names_an_architecture_nothing_has_reads_everything_and_says_so() {
+    let known = vec!["qwen3".to_string(), "Inkling2".to_string()];
+    let touched = [(9, Touched::Architectures(&["inkling2"]))];
+    let (again, warnings) = reread_checked(8, 9, &touched, &known);
+    assert_eq!(again.covers("inkling2"), true);
+    assert!(!again.covers("qwen3"), "a spelling that matches reads only its entries");
+    assert!(warnings.is_empty());
+    let typo = [(9, Touched::Architectures(&["inkling2", "inkling_2"]))];
+    let (again, warnings) = reread_checked(8, 9, &typo, &known);
+    assert!(again.covers("qwen3") && again.covers("anything"), "a name nothing has is a mistake: everything is read");
+    assert_eq!(warnings.len(), 1);
+    assert!(warnings[0].contains("inkling_2"), "{warnings:?}");
+}
+
+#[test]
+fn an_entry_with_no_architecture_is_read_again_whenever_a_change_names_architectures() {
+    let touched = [(9, Touched::Architectures(&["inkling2"]))];
+    let models = vec![("a", "qwen3"), ("b", ""), ("c", "inkling2")];
+    let (kept, warnings) = carry(&models, |m| m.1, false, 8, 9, &touched, &[]);
+    assert!(warnings.is_empty());
+    assert_eq!(kept, vec![("a", "qwen3")], "the unnamed one and the touched one are read again");
+    assert_eq!(carry(&models, |m| m.1, true, 8, 9, &touched, &[]).0.len(), 0, "by request");
+    assert_eq!(carry(&models, |m| m.1, false, 9, 9, &touched, &[]).0.len(), 3, "the same rules carry everything");
+}
+
+#[test]
+fn the_rules_of_this_version_read_every_entry_of_the_last_one_once() {
+    assert_eq!(RULES, 8);
+    let (catalog, _, _) = run(&Fake::recorded(), &Curated::default(), &Catalog::empty());
+    let old = Catalog::from_text(&render(&catalog).replace(&format!("\"rules\":{RULES}"), "\"rules\":7"));
+    assert!(old.carried(false).models.is_empty());
+}
+
+#[test]
+fn a_damaged_or_foreign_last_file_is_an_error_to_read_and_an_empty_catalog_to_the_old_reader() {
+    assert!(Catalog::try_from_text("").is_err());
+    assert!(Catalog::try_from_text("[1,2,3]").is_err());
+    assert!(Catalog::try_from_text("{\"format\":99,\"models\":[]}").unwrap_err().contains("99"));
+    assert!(Catalog::try_from_text("{\"format\":1,\"models\":[]}").is_ok());
+    assert!(Catalog::from_text("garbage").models.is_empty());
+}
+
+#[test]
+fn a_fall_of_more_than_twenty_points_in_hashes_or_licences_is_a_failed_run() {
+    let share = |hashed: f64, licensed: f64| Some(Health { hashed, licensed });
+    assert!(check_health(share(1.0, 0.9), share(1.0, 0.9), 0.2).is_ok());
+    assert!(check_health(share(1.0, 0.9), share(0.85, 0.75), 0.2).is_ok(), "15 points is noise");
+    assert!(check_health(share(1.0, 0.9), share(0.7, 0.9), 0.2).unwrap_err().contains("SHA-256"));
+    assert!(check_health(share(1.0, 0.9), share(1.0, 0.6), 0.2).unwrap_err().contains("licence"));
+    assert!(check_health(None, share(0.0, 0.0), 0.2).is_ok(), "nothing to compare with");
+    assert!(check_health(share(1.0, 1.0), None, 0.2).is_ok());
+    // The catalog's own figures.
+    let (catalog, _, _) = run(&Fake::recorded(), &Curated::default(), &Catalog::empty());
+    let health = catalog.health().unwrap();
+    assert_eq!(health.hashed, 1.0);
+    let mut stripped = catalog.clone();
+    for model in &mut stripped.models {
+        model.quants[0].sha256 = None;
+        model.license = None;
+    }
+    let bad = stripped.health().unwrap();
+    assert_eq!((bad.hashed, bad.licensed), (0.0, 0.0));
+    assert!(check_health(Some(health), Some(bad), 0.2).is_err());
+    assert_eq!(Catalog::empty().health(), None);
 }

@@ -4,8 +4,8 @@ Two JSON files that list local LLMs worth downloading, built from [Hugging Face]
 
 | File | For | Models |
 |---|---|---|
-| [`catalog.json`](catalog.json) | GGUF models, run by [llama.cpp](https://github.com/ggml-org/llama.cpp) | 390 |
-| [`mlx.json`](mlx.json) | MLX models, run on Apple Silicon | 1125 |
+| [`catalog.json`](catalog.json) | GGUF models, run by [llama.cpp](https://github.com/ggml-org/llama.cpp) | about 400 |
+| [`mlx.json`](mlx.json) | MLX models, run on Apple Silicon | about 1100 |
 
 Both are public data. Read them straight from GitHub:
 
@@ -21,14 +21,14 @@ A desktop app reads them, and each build of it reads only the file for its own e
 Every file looks the same: a small header, then one model per line, sorted by owner and name, so a night's change reads as a clean diff.
 
 ```json
-{"format":1,"rules":3,"models":[
+{"format":1,"rules":8,"models":[
 {"model_name":"owner/name", …},
 …
 ]}
 ```
 
 - `format` changes when a field is renamed or changes meaning. A reader that does not know it should refuse the file.
-- `rules` is the version of the selection rules the entries were made under. You can ignore it.
+- `rules` is the version of the selection rules the entries were made under (8 for `catalog.json`, 10 for `mlx.json`). You can ignore it.
 - `mlx.json` also has `"engine":"mlx"`, so a reader can tell the two files apart.
 - Every download address is pinned to a commit (`…/resolve/<40-digit sha>/<file>`), so a later push to a repository cannot break a download.
 - Every file has its size in bytes and its SHA-256, so a download can be checked. A file with no known SHA-256 is not offered.
@@ -68,6 +68,11 @@ Chat models only, at most 300 by downloads over the last 30 days, plus a hand-pi
 | `description` | the first paragraph of the README that reads as a real description, or a note on what the model was made from; left out if neither exists |
 | `base_model` | the repository it was made from (`owner/name`), taken from its `base_model` tags; left out if there is none |
 | `downloads`, `likes` | as Hugging Face counts them (downloads over 30 days) |
+| `downloads_all_time` | downloads since the repository was made; left out if Hugging Face did not say |
+| `params` | the model's parameters (`gguf.total` of the first file for GGUF, `safetensors.total` for MLX, quantized weights counted as the weights they hold); left out if unknown |
+| `active_params` | for a mixture of experts, the parameters it reads per token, only when its name states them (`A3B` is three billion); left out otherwise |
+| `safety` | what the repository holds and what Hugging Face's scan says, see below; left out if not read |
+| `failing_since` | the day (UTC) the entry was first kept after an error reading its repository; left out while it reads well, and the entry is dropped after 7 days |
 | `created_at`, `updated_at`, `license`, `pipeline_tag` | from the repository; left out if missing |
 | `architecture`, `context_length` | from the GGUF header |
 | `capabilities` | see below |
@@ -105,6 +110,21 @@ It has the same fields as above (`description`, `downloads`, `likes`, `base_mode
 | `bits` | bit width of quantized weights; left out for unquantized ones |
 | `size` | the whole folder, in bytes |
 | `files` | every file of the folder: `name`, `path`, `size`, `sha256` |
+
+## Safety
+
+`safety` is one object, whole or absent:
+
+```json
+"safety": { "code": false, "pickle": false, "scan": "safe", "license": "open" }
+```
+
+- `code`: the repository has a `.py` file, a configuration with `auto_map` or `trust_remote_code`, or the `custom_code` tag. The generator's downloads never take such a file; this says what the repository holds.
+- `pickle`: the repository has a file of a format that unpickles (`.bin`, `.pt`, `.pth`, `.pkl`, `.pickle`, `.ckpt`, `.joblib`, `.npy`, `.npz`). The catalog never offers one.
+- `scan`: `safe` when Hugging Face's security scan finished and found nothing, `unknown` when it was not run, did not finish, could not read a file or the answer was not available. A repository whose scan flags files as unsafe, suspicious or malicious is left out of the catalog altogether.
+- `license`: the licence by class. `open` (Apache-2.0, MIT, BSD, CC-BY, CC0, OpenRAIL, MPL, GPL family, …), `noncommercial` (any `cc-by-nc` variant, research-only licences), `restricted` (a named model licence with a use policy: Gemma, Llama, DeepSeek, `other`, …) or `unknown` (none stated).
+
+The scan is read when a repository is read in full, with one request, and carried over until the repository is read again (every Sunday, or when its commit changes).
 
 ## Capabilities
 
@@ -161,11 +181,15 @@ cargo run --release -- --engine mlx --out mlx.json         # MLX
 | `--force` | write the file even if it shrank sharply |
 | `HF_TOKEN` | optional environment variable; a Hugging Face token only raises the rate limit |
 
-Each run starts from the last file and rereads only repositories whose commit changed. A change of `rules` rereads the entries of the architectures it touched, or everything when it names none. Before writing, every entry is checked the way a download would meet it, and a bad one is dropped with a reason.
+Each run starts from the last file and rereads only repositories whose commit changed; the numbers that move (downloads, likes) are renewed for all of them. A change of `rules` rereads the entries of the architectures `RULE_CHANGES` says it touched (and entries that name none), or everything when it names none; a name there that no entry or choices file has is taken for a mistake and rereads everything. Before writing, every entry is checked the way a download would meet it, and a bad one is dropped with a reason.
 
-Exit codes: `0` written, `1` failed (file untouched), `2` the new catalog is under 70% of the last one, or too small (under 200 models for GGUF, 100 for MLX), so it is taken for a failed run (file untouched).
+A repository that cannot be read keeps its entry of the last file for 7 days at most (`failing_since`); a pinned or marked repository is asked for on its own only when the list's pages did not show it. For MLX, the other quantizations of a model by its owner are searched for when everything is read again and when a model of the family was read in full, and carried over from the last file otherwise, so a new quantization that is not among the most downloaded appears within a week.
 
-A GitHub workflow ([`update.yml`](.github/workflows/update.yml)) runs the tests, builds both files every night and commits the change. It rereads everything on Sundays and on request.
+The choices file (`curated.toml`, `mlx.toml`) must exist, and so must a readable last file: a missing choices file or a damaged last file stops the run (exit 1), the latter unless `--refresh` is given.
+
+Exit codes: `0` written, `1` failed (file untouched), `2` the new catalog is under 70% of the last one, or too small (under 200 models for GGUF, 100 for MLX), or the share of its entries with a SHA-256 on every file, or with a licence, fell by more than 20 points against the last one's, so it is taken for a failed run (file untouched).
+
+A GitHub workflow ([`update.yml`](.github/workflows/update.yml)) runs the tests and builds each file every night in a step of its own with its own time limit, committing and pushing each as soon as it is built ([`scripts/publish-catalog.sh`](scripts/publish-catalog.sh)): if `main` moved meanwhile in files that are not the generator, the commit is made again on top of it; if the generator changed, nothing is pushed and the next run builds under the new rules. A catalog that could not be built fails the job, and the other is still published. It rereads everything on Sundays and on request.
 
 ```bash
 cargo test

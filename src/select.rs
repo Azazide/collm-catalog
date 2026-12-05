@@ -96,6 +96,8 @@ pub enum Reason {
     TooLarge,
     /// MLX: the weights are laid out under names the engine's port of the architecture does not read.
     UnreadableLayout,
+    /// Hugging Face's security scan flags files of the repository.
+    Flagged,
 }
 
 impl Reason {
@@ -121,6 +123,7 @@ impl Reason {
             Reason::UnsupportedQuantization => "its weights are quantized in a way the engine does not read",
             Reason::TooLarge => "the model is larger than the catalog offers",
             Reason::UnreadableLayout => "its weights are named in a layout the engine cannot load",
+            Reason::Flagged => "Hugging Face's security scan flags files of the repository",
         }
     }
 }
