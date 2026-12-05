@@ -24,9 +24,12 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 pub const FORMAT: u32 = 1;
 /// What tells this file from `catalog.json`: the app's MLX build reads only a file that says it.
 pub const ENGINE: &str = "mlx";
-/// The version of the rules an entry was made under (see `model::RULES`); a change reads every
-/// repository again.
+/// The version of the rules an entry was made under (see `model::RULES`); a change reads again the
+/// entries [`RULE_CHANGES`] says it touched, every one for a version it does not name.
 pub const RULES: u32 = 9;
+
+/// What each version of [`RULES`] changed (`model::Touched`).
+pub const RULE_CHANGES: &[(u32, crate::model::Touched)] = &[];
 
 /// Whether the weights are named in a layout the engine's port of the architecture cannot load. Inkling 2 loads from mlx-lm
 /// conversions and from Thinking Machines' own repositories (mlx-swift-lm's `Inkling2Checkpoint`); an mlx-vlm conversion keeps the
@@ -387,7 +390,17 @@ impl MlxCatalog {
 
     /// What the next run starts from (as `Catalog::carried`).
     pub fn carried(&self, refresh: bool) -> MlxCatalog {
-        if refresh || self.rules != RULES { MlxCatalog::empty() } else { self.clone() }
+        self.carried_under(refresh, RULES, RULE_CHANGES)
+    }
+
+    fn carried_under(&self, refresh: bool, now: u32, changes: &[(u32, crate::model::Touched)]) -> MlxCatalog {
+        if refresh {
+            return MlxCatalog::empty();
+        }
+        let again = crate::model::reread(self.rules, now, changes);
+        let mut carried = MlxCatalog::empty();
+        carried.models = self.models.iter().filter(|m| !again.covers(&m.architecture)).cloned().collect();
+        carried
     }
 
     /// The catalog a file holds, or an empty one when it is not an MLX catalog of this format.
@@ -1230,6 +1243,18 @@ mod tests {
         let mut older = first.clone();
         older.rules = 0;
         assert!(older.carried(false).models.is_empty());
+        // A version that touched only Inkling 2 reads again only Inkling 2 entries; the rest are carried over.
+        let mut inkling = first.models[0].clone();
+        inkling.model_name = "o/Inkling".into();
+        inkling.architecture = "inkling2".into();
+        let mixed = MlxCatalog { models: vec![first.models[0].clone(), inkling], ..first.clone() };
+        let next = RULES + 1;
+        let touched = [(next, crate::model::Touched::Architectures(&["inkling2", "inkling2_loop"]))];
+        let carried = mixed.carried_under(false, next, &touched);
+        assert_eq!(carried.models, vec![first.models[0].clone()]);
+        assert!(mixed.carried_under(true, next, &touched).models.is_empty(), "--refresh reads everything");
+        assert!(mixed.carried_under(false, next, &[]).models.is_empty(), "an unnamed version reads everything");
+        assert_eq!(mixed.carried_under(false, RULES, &[]).models, mixed.models, "the same rules carry everything");
     }
 
     #[test]

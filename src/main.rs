@@ -134,15 +134,17 @@ fn main() -> ExitCode {
     eprintln!("last catalog: {} models", previous.models.len());
 
     let hf = HttpHf::new(std::env::var("HF_TOKEN").ok());
-    // `--refresh` reads every repository again, and so does a catalog made under other rules (an entry
-    // carried over is not redone); the shrink guard below still measures against the file.
+    // `--refresh` reads every repository again, and a catalog made under other rules the entries the newer
+    // rules touched (an entry carried over is not redone); the shrink guard below still measures against the file.
+    let carried = previous.carried(args.refresh);
     if !args.refresh && previous.rules != RULES {
         eprintln!(
-            "the last catalog was made under rules {}, these are {RULES}: reading every repository again",
-            previous.rules
+            "the last catalog was made under rules {}, these are {RULES}: {} of {} entries carried over",
+            previous.rules,
+            carried.models.len(),
+            previous.models.len()
         );
     }
-    let carried = previous.carried(args.refresh);
     let (mut catalog, stats) = match build(&hf, &curated, &carried, &mut |line| eprintln!("{line}"))
     {
         Ok(done) => done,
@@ -212,6 +214,15 @@ fn run_mlx(args: &Args) -> ExitCode {
     eprintln!("last MLX catalog: {} models", previous.models.len());
     let hf = HttpHf::new(std::env::var("HF_TOKEN").ok());
     let carried = previous.carried(args.refresh);
+    if !args.refresh && previous.rules != mlx::RULES {
+        eprintln!(
+            "the last MLX catalog was made under rules {}, these are {}: {} of {} entries carried over",
+            previous.rules,
+            mlx::RULES,
+            carried.models.len(),
+            previous.models.len()
+        );
+    }
     let (mut catalog, stats) = match mlx::build(&hf, &curated, &carried, &mut |line| eprintln!("{line}")) {
         Ok(done) => done,
         Err(e) => {

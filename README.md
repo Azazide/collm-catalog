@@ -161,7 +161,7 @@ cargo run --release -- --engine mlx --out mlx.json         # MLX
 | `--force` | write the file even if it shrank sharply |
 | `HF_TOKEN` | optional environment variable; a Hugging Face token only raises the rate limit |
 
-Each run starts from the last file and rereads only repositories whose commit changed. A change of `rules` rereads everything. Before writing, every entry is checked the way a download would meet it, and a bad one is dropped with a reason.
+Each run starts from the last file and rereads only repositories whose commit changed. A change of `rules` rereads the entries of the architectures it touched, or everything when it names none. Before writing, every entry is checked the way a download would meet it, and a bad one is dropped with a reason.
 
 Exit codes: `0` written, `1` failed (file untouched), `2` the new catalog is under 70% of the last one, or too small (under 200 models for GGUF, 100 for MLX), so it is taken for a failed run (file untouched).
 

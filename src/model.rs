@@ -11,9 +11,68 @@ pub const FORMAT: u32 = 1;
 /// The version of the rules that decide what a repository's entry says (which file is a model, a draft
 /// or not a model, what a description is, what a template taking tools is). An entry carried over from
 /// a catalog made under other rules is read again, so a change to a rule reaches every model at the
-/// next run and not only those whose repository changed. Bump it with any such change. The app ignores
-/// it: it reads `format` and `models`.
+/// next run and not only those whose repository changed. Bump it with any such change, and say in
+/// [`RULE_CHANGES`] what it touched. The app ignores it: it reads `format` and `models`.
 pub const RULES: u32 = 7;
+
+/// What each version of [`RULES`] changed (see [`Touched`]). Versions not named here touched every entry.
+pub const RULE_CHANGES: &[(u32, Touched)] = &[];
+
+/// Which entries a new version of the rules can change: every one, or only those of some
+/// architectures (`model_type` of an MLX config, `general.architecture` of a GGUF). An entry of an
+/// architecture no newer version touched is carried over as it is; the rest are read again. A rule
+/// that lets in repositories it used to leave out needs no reading again: those were never in the
+/// catalog, and a repository not in it is always read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Touched {
+    Every,
+    Architectures(&'static [&'static str]),
+}
+
+/// What a catalog made under rules `made_under` has to read again under `now`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Reread {
+    Nothing,
+    Every,
+    /// The entries of these architectures.
+    Architectures(Vec<&'static str>),
+}
+
+impl Reread {
+    /// Whether an entry of `architecture` is read again.
+    pub fn covers(&self, architecture: &str) -> bool {
+        match self {
+            Reread::Nothing => false,
+            Reread::Every => true,
+            Reread::Architectures(names) => names.iter().any(|name| name.eq_ignore_ascii_case(architecture)),
+        }
+    }
+}
+
+/// Every version after `made_under` up to `now` adds what it touched; one that is not in `changes`
+/// (or a catalog of no rules, or of newer ones) reads everything again.
+pub fn reread(made_under: u32, now: u32, changes: &[(u32, Touched)]) -> Reread {
+    if made_under == now {
+        return Reread::Nothing;
+    }
+    if made_under == 0 || made_under > now {
+        return Reread::Every;
+    }
+    let mut names: Vec<&'static str> = Vec::new();
+    for version in made_under + 1..=now {
+        match changes.iter().find(|(v, _)| *v == version).map(|(_, touched)| *touched) {
+            Some(Touched::Architectures(touched)) => {
+                for name in touched {
+                    if !names.contains(name) {
+                        names.push(name);
+                    }
+                }
+            }
+            Some(Touched::Every) | None => return Reread::Every,
+        }
+    }
+    Reread::Architectures(names)
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Catalog {
@@ -33,14 +92,16 @@ impl Catalog {
         }
     }
 
-    /// What the next run starts from: this catalog's models, or nothing when they are to be read again,
-    /// by request (`refresh`) or because they were made under other [`RULES`].
+    /// What the next run starts from: this catalog's models, less those to be read again: every one
+    /// by request (`refresh`), or those a newer version of the [`RULES`] touched ([`reread`]).
     pub fn carried(&self, refresh: bool) -> Catalog {
-        if refresh || self.rules != RULES {
-            Catalog::empty()
-        } else {
-            self.clone()
+        if refresh {
+            return Catalog::empty();
         }
+        let again = reread(self.rules, RULES, RULE_CHANGES);
+        let mut carried = Catalog::empty();
+        carried.models = self.models.iter().filter(|m| !again.covers(&m.architecture)).cloned().collect();
+        carried
     }
 
     /// Takes out the models whose data is not well formed (see [`Model::problems`]) and says which,
@@ -268,4 +329,30 @@ pub fn check_shrink(previous: usize, next: usize, keep_ratio: f64) -> Result<(),
         ));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod rule_tests {
+    use super::*;
+
+    const INKLING: Touched = Touched::Architectures(&["inkling2", "inkling2_loop"]);
+
+    #[test]
+    fn a_rules_change_rereads_only_the_architectures_it_touched() {
+        let changes = [(10, INKLING), (11, Touched::Architectures(&["qwen3", "inkling2"]))];
+        assert_eq!(reread(10, 10, &changes), Reread::Nothing);
+        assert_eq!(reread(9, 10, &changes), Reread::Architectures(vec!["inkling2", "inkling2_loop"]));
+        assert_eq!(reread(9, 11, &changes), Reread::Architectures(vec!["inkling2", "inkling2_loop", "qwen3"]));
+        assert!(reread(9, 10, &changes).covers("Inkling2"), "model_type is matched without case");
+        assert!(!reread(9, 10, &changes).covers("qwen3"));
+    }
+
+    #[test]
+    fn a_version_that_says_nothing_or_touched_every_entry_rereads_everything() {
+        assert_eq!(reread(8, 10, &[(10, INKLING)]), Reread::Every, "9 is not named");
+        assert_eq!(reread(9, 10, &[(10, Touched::Every)]), Reread::Every);
+        assert_eq!(reread(0, 10, &[(10, INKLING)]), Reread::Every, "a file that names no rules");
+        assert_eq!(reread(11, 10, &[(10, INKLING)]), Reread::Every, "a file of newer rules");
+        assert!(Reread::Every.covers("anything") && !Reread::Nothing.covers("anything"));
+    }
 }
