@@ -69,7 +69,7 @@ Chat models only, at most 300 by downloads over the last 30 days, plus a hand-pi
 | `base_model` | the repository it was made from (`owner/name`), taken from its `base_model` tags; left out if there is none |
 | `downloads`, `likes` | as Hugging Face counts them (downloads over 30 days) |
 | `downloads_all_time` | downloads since the repository was made; left out if Hugging Face did not say |
-| `params` | the model's parameters (`gguf.total` of the first file for GGUF, `safetensors.total` for MLX, quantized weights counted as the weights they hold); left out if unknown |
+| `params` | the model's parameters (`gguf.total` of the first file for GGUF, `safetensors.total` for an unquantized MLX folder); left out if unknown and for a quantized MLX folder, whose count is of packed values, not parameters |
 | `active_params` | for a mixture of experts, the parameters it reads per token, only when its name states them (`A3B` is three billion); left out otherwise |
 | `safety` | what the repository holds and what Hugging Face's scan says, see below; left out if not read |
 | `failing_since` | the day (UTC) the entry was first kept after an error reading its repository; left out while it reads well, and the entry is dropped after 7 days |

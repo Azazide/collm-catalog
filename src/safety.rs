@@ -138,9 +138,10 @@ pub fn params(total: Option<u64>) -> Option<u64> {
     total.filter(|n| *n > 0)
 }
 
-/// The active parameters a mixture of experts' name states (`A3B` is three billion), when they are fewer than the total.
+/// The active parameters a mixture of experts' name states (`A3B` is three billion), when they are fewer than the total (or
+/// the total is not known: a quantized MLX folder's count is of packed values, not parameters).
 pub fn active_params(name: &str, total: Option<u64>) -> Option<u64> {
-    let total = params(total)?;
+    let total = params(total).unwrap_or(u64::MAX);
     let name = name.rsplit('/').next().unwrap_or(name);
     let bytes = name.as_bytes();
     for at in 0..bytes.len() {
@@ -261,8 +262,9 @@ mod tests {
         assert_eq!(active_params("o/Llama-A3Bit", total), None, "a word, not a size");
         assert_eq!(active_params("o/DataA3B", total), None, "inside a word");
         assert_eq!(active_params("o/M-A40B", total), None, "more than the model holds");
-        assert_eq!(active_params("o/M-A3B", None), None, "nothing to compare with");
-        assert_eq!(active_params("o/M-A3B", Some(0)), None);
+        // With no total (a quantized MLX folder's count is not one) the name's own statement stands.
+        assert_eq!(active_params("o/M-A3B", None), Some(3_000_000_000), "the name says it");
+        assert_eq!(active_params("o/M-A3B", Some(0)), Some(3_000_000_000), "a zero total is no total");
         assert_eq!(params(Some(0)), None);
         assert_eq!(params(Some(7)), Some(7));
     }

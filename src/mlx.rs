@@ -216,6 +216,13 @@ fn default_max_list_pages() -> usize {
 fn default_max_siblings() -> usize {
     1200
 }
+/// The parameter count of a folder, or `None` for a quantized one: the Hub counts the elements of its safetensors, and a
+/// quantized weight is packed several to an element (an 8-bit Inkling 2 Mini of 26 billion parameters counted 6.9 billion), so
+/// that count is no parameter count. An unquantized folder's elements are its parameters.
+fn known_params(bits: Option<u64>, total: Option<u64>) -> Option<u64> {
+    if bits.is_some() { None } else { total }
+}
+
 fn default_bits() -> Vec<u64> {
     vec![2, 3, 4, 5, 6, 8]
 }
@@ -460,6 +467,14 @@ impl MlxCatalog {
 
     /// Gives each model the mark mlx.toml has for it, and takes away any other (a mark removed there is removed here). Says
     /// which marked repositories are not in the catalog.
+    /// Takes the parameter count off quantized entries (see [`known_params`]): entries carried over from a run made before
+    /// the rule still hold the packed count.
+    pub fn forget_packed_params(&mut self) {
+        for model in &mut self.models {
+            model.params = known_params(model.bits, model.params);
+        }
+    }
+
     pub fn apply_marks(&mut self, marks: &[MarkEntry]) -> Vec<String> {
         for model in &mut self.models {
             model.collm = marks.iter().find(|m| m.repo.eq_ignore_ascii_case(&model.model_name)).map(MarkEntry::mark);
@@ -1088,7 +1103,7 @@ fn process(
     }) else {
         return Ok(Outcome::Rejected(Reason::Flagged));
     };
-    let params = safety::params(repo.safetensors.as_ref().and_then(|s| s.total));
+    let params = known_params(bits, safety::params(repo.safetensors.as_ref().and_then(|s| s.total)));
 
     let readme = hf.readme(id, &rev)?;
     let note = describe::base_model_note(&repo.tags);
@@ -1711,6 +1726,32 @@ mod tests {
         assert!(!unreadable_layout("inkling2_loop", &original));
         // Another architecture keeps its own rules.
         assert!(!unreadable_layout("qwen3_5", &vlm));
+    }
+
+    #[test]
+    fn a_quantized_folder_has_no_parameter_count_the_hub_counts_packed_values() {
+        let quantized = config(",\"num_experts\":128,\"quantization\":{\"group_size\":64,\"bits\":8}");
+        let tok = tokenizer_config();
+        let owned = vec![("config.json", quantized), ("tokenizer.json", "{}".to_string()), ("tokenizer_config.json", tok)];
+        let refs: Vec<(&str, &str)> = owned.iter().map(|(a, b)| (*a, b.as_str())).collect();
+        let mut fake = Fake::default().with("o/Moe-26B-A4B-8bit", "qwen3", &refs, &["model.safetensors"]);
+        // What the Hub said of a real 8-bit Inkling 2 Mini of 26 billion parameters.
+        fake.repos[0].safetensors = Some(SafetensorsInfo { total: Some(6_896_142_848) });
+        let (catalog, _) = run(&fake);
+        let model = &catalog.models[0];
+        assert_eq!(model.bits, Some(8));
+        assert_eq!(model.params, None, "a packed count is no parameter count");
+        assert_eq!(model.active_params, Some(4_000_000_000), "the name still says the active size");
+        // An entry carried from a run made before the rule loses the packed count; an unquantized one keeps its own.
+        let mut carried = catalog.clone();
+        carried.models[0].params = Some(6_896_142_848);
+        let mut plain = carried.models[0].clone();
+        plain.model_name = "o/Dense-8B-bf16".into();
+        plain.bits = None;
+        plain.params = Some(8_000_000_000);
+        carried.models.push(plain);
+        carried.forget_packed_params();
+        assert_eq!((carried.models[0].params, carried.models[1].params), (None, Some(8_000_000_000)));
     }
 
     #[test]

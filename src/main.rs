@@ -309,6 +309,7 @@ fn run_mlx(args: &Args) -> ExitCode {
     for (reason, count) in &stats.rejected {
         eprintln!("  left out {count}: {}", reason.text());
     }
+    catalog.forget_packed_params();
     for repo in catalog.apply_marks(&curated.marks) {
         eprintln!("marked but not in the catalog: {repo}");
     }
