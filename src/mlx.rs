@@ -26,15 +26,17 @@ pub const FORMAT: u32 = 1;
 pub const ENGINE: &str = "mlx";
 /// The version of the rules an entry was made under (see `model::RULES`); a change reads every
 /// repository again.
-pub const RULES: u32 = 8;
+pub const RULES: u32 = 9;
 
 /// Whether the weights are named in a layout the engine's port of the architecture cannot load. Inkling 2 loads from mlx-lm
 /// conversions and from Thinking Machines' own repositories (mlx-swift-lm's `Inkling2Checkpoint`); an mlx-vlm conversion keeps the
 /// text model under `language_model.model.` and its head under `language_model.lm_head.`, which that port does not read
 /// (`keyNotFound language_model.final_input.query`), so such a folder is never offered.
 pub fn unreadable_layout(architecture: &str, weight_names: &[&str]) -> bool {
+    // The port strips `model.` and reads `language_model.*` (mlx-lm's `model.language_model.*`), or converts Thinking Machines'
+    // `model.llm.*`; a text model laid out as `model.layers` / `model.final_input` has no `language_model` and fails the same way.
     matches!(architecture, "inkling2" | "inkling2_loop")
-        && weight_names.iter().any(|name| name.starts_with("language_model.model.") || name.starts_with("language_model.lm_head."))
+        && !weight_names.iter().any(|name| name.starts_with("model.language_model.") || name.starts_with("model.llm."))
 }
 
 /// Whether a README's first statement is only what a conversion tool or a quantizer's card writes about every model it
@@ -833,6 +835,13 @@ fn process(
         return Ok(Outcome::Rejected(Reason::ExcludedArchitecture));
     }
     let quantization = config.get("quantization").or_else(|| config.get("quantization_config"));
+    // A mode named for one layer only (a mixed build) must be one the engine reads too, not only the top-level one.
+    if let Some(layers) = quantization.and_then(|q| q.as_object()) {
+        let readable = |mode: &str| matches!(mode, "affine" | "mxfp4" | "nvfp4" | "mxfp8");
+        if layers.values().filter_map(|layer| layer.get("mode").and_then(|m| m.as_str())).any(|mode| !readable(mode)) {
+            return Ok(Outcome::Rejected(Reason::UnsupportedQuantization));
+        }
+    }
     let bits = match quantization {
         None => None,
         Some(q) => {
@@ -1478,6 +1487,9 @@ mod tests {
         assert!(unreadable_layout("inkling2", &vlm));
         let mlx_lm = ["model.language_model.final_input.query", "lm_head.weight", "model.vision_tower.blocks.0.attn.qkv.weight"];
         assert!(!unreadable_layout("inkling2_loop", &mlx_lm));
+        // A text layout with no language_model (`model.final_input`): the port reads `language_model.final_input` and fails.
+        let text_only = ["model.final_input.query", "model.layers.0.self_attn.q_proj.weight", "lm_head.weight"];
+        assert!(unreadable_layout("inkling2_loop", &text_only));
         let original = ["model.llm.attn_res.output_query", "model.llm.unembed.weight"];
         assert!(!unreadable_layout("inkling2_loop", &original));
         // Another architecture keeps its own rules.
