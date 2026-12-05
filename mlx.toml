@@ -156,3 +156,9 @@ repo = "mlx-community/UI-Venus-1.5-8B-bf16"
 level = "tested"
 checked = "2026-11-24"
 note = "Computer control model; runs in Collm."
+
+[[mark]]
+repo = "ddalcu/Inkling-2-Mini-MLX-8bit"
+level = "tested"
+checked = "2026-12-05"
+note = "Runs in Collm."
