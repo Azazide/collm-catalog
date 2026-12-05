@@ -94,6 +94,8 @@ pub enum Reason {
     UnsupportedQuantization,
     /// MLX: the whole folder is larger than the catalog offers.
     TooLarge,
+    /// MLX: the weights are laid out under names the engine's port of the architecture does not read.
+    UnreadableLayout,
 }
 
 impl Reason {
@@ -118,6 +120,7 @@ impl Reason {
             Reason::MissingFiles => "a file the model folder needs is missing (configuration, tokenizer or a part of the weights)",
             Reason::UnsupportedQuantization => "its weights are quantized in a way the engine does not read",
             Reason::TooLarge => "the model is larger than the catalog offers",
+            Reason::UnreadableLayout => "its weights are named in a layout the engine cannot load",
         }
     }
 }

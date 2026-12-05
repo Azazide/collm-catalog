@@ -26,7 +26,16 @@ pub const FORMAT: u32 = 1;
 pub const ENGINE: &str = "mlx";
 /// The version of the rules an entry was made under (see `model::RULES`); a change reads every
 /// repository again.
-pub const RULES: u32 = 7;
+pub const RULES: u32 = 8;
+
+/// Whether the weights are named in a layout the engine's port of the architecture cannot load. Inkling 2 loads from mlx-lm
+/// conversions and from Thinking Machines' own repositories (mlx-swift-lm's `Inkling2Checkpoint`); an mlx-vlm conversion keeps the
+/// text model under `language_model.model.` and its head under `language_model.lm_head.`, which that port does not read
+/// (`keyNotFound language_model.final_input.query`), so such a folder is never offered.
+pub fn unreadable_layout(architecture: &str, weight_names: &[&str]) -> bool {
+    matches!(architecture, "inkling2" | "inkling2_loop")
+        && weight_names.iter().any(|name| name.starts_with("language_model.model.") || name.starts_with("language_model.lm_head."))
+}
 
 /// Whether a README's first statement is only what a conversion tool or a quantizer's card writes about every model it
 /// makes ("… was converted to MLX format from … using mlx-lm", "Model creator: … Original model: …"): it says nothing
@@ -851,6 +860,10 @@ fn process(
         if parts.is_empty() || !parts.iter().all(|part| has(part)) {
             return Ok(Outcome::Rejected(Reason::MissingFiles));
         }
+        let names: Vec<&str> = index.get("weight_map").and_then(|m| m.as_object()).map(|m| m.keys().map(String::as_str).collect()).unwrap_or_default();
+        if unreadable_layout(&architecture, &names) {
+            return Ok(Outcome::Rejected(Reason::UnreadableLayout));
+        }
     }
 
     // The chat template: the tokenizer's configuration, or a file of its own.
@@ -1457,4 +1470,18 @@ mod tests {
         assert_eq!(catalog.apply_marks(&curated.marks), Vec::<String>::new());
         assert!(catalog.drop_malformed().is_empty());
     }
+
+    #[test]
+    fn an_inkling_conversion_in_mlx_vlm_layout_is_not_offered_and_others_are() {
+        let vlm = ["language_model.model.final_input.query", "language_model.lm_head.weight", "vision_tower.blocks.0.attn.qkv.weight"];
+        assert!(unreadable_layout("inkling2_loop", &vlm));
+        assert!(unreadable_layout("inkling2", &vlm));
+        let mlx_lm = ["model.language_model.final_input.query", "lm_head.weight", "model.vision_tower.blocks.0.attn.qkv.weight"];
+        assert!(!unreadable_layout("inkling2_loop", &mlx_lm));
+        let original = ["model.llm.attn_res.output_query", "model.llm.unembed.weight"];
+        assert!(!unreadable_layout("inkling2_loop", &original));
+        // Another architecture keeps its own rules.
+        assert!(!unreadable_layout("qwen3_5", &vlm));
+    }
 }
+
