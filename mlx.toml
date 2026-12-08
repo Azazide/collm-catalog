@@ -60,15 +60,9 @@ pinned = [
   "mlx-community/UI-Venus-1.5-8B-4bit",
   "mlx-community/Fara-7B-4bit",
   # Inkling 2 Mini (type `inkling2_loop`), loaded by the pinned mlx-swift-lm since its PR 821. Only its vision registry
-  # has it, so a folder is offered with its vision tower and image processor, never as text alone.
-  "mlx-community/Inkling-2-Mini-4bit",
-  "mlx-community/Inkling-2-Mini-oQ4e-mtp",
-  "mlx-community/Inkling-2-Mini-oQ3e-mtp",
-  "mlx-community/Inkling-2-Mini-oQ2.5e-mtp",
+  # has it, so a folder is offered with its vision tower and image processor, never as text alone. The mlx-community
+  # oQ builds and a few others were dropped from here: their weights' layout or architecture the engine does not load.
   "ddalcu/Inkling-2-Mini-MLX-8bit",
-  "pipenetwork/Inkling-2-Mini-MLX-8bit",
-  "junafinity/Inkling-2-Mini-Uncensored-MLX-oQ8",
-  "orcarouter/Inkling-2-Mini-abliterated-MLX",
   # Ornith 1.5 9B builds below the download cut (the owner, 2026-12-03): the MTPLX one (an MTP head beside the weights) and
   # the oQe mixed quantizations. The official MLX builds and the 35B-A3B ones are listed by their downloads.
   # Qwen4-35B-A3B (type `qwen4_moe`): loaded by the Collm fork of mlx-swift-lm (3.33.0+3e214d8, upstream PR 870); text, and pictures when the build keeps its vision tower.
