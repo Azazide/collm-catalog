@@ -126,6 +126,9 @@ min_downloads_30d = 1000
 # would remove only honest repositories.
 # likes_over_downloads = { min_likes = 15, max_downloads = 2000, max_age_days = 90 }
 
+# Drop a model from the list with no README and no likes. Pinned and marked ones are not judged.
+exclude_bare = true
+
 # The models the app's author ran in Collm's MLX build: their entries carry `collm` (the app's "Tested in Collm" tab).
 # level: tested or tuned; checked: the day, YYYY-MM-DD; note: one short line (at most 160 characters), optional.
 # A marked repository is always listed, as a pinned one is. A model that does not keep up is not marked.

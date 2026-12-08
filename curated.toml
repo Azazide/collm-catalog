@@ -17,7 +17,6 @@ max_list_pages = 5
 pinned = [
   "0bserverx/Qwen3.8-27B-Heretic-GSQ-RCO-GGUF",
   "Abiray/MiniCPM5-2B-heretic-abliterated-GGUF",
-  "AesSedai/MiMo-V2.6-Flash-GGUF",
   "agentionai/Signal-3.8-27B-GGUF",
   "agentionai/Signal-3.8-Flash-Next-GGUF",
   "ajgazin/Swift-Qwen3.8-27B-Uncensored-Dynamic-MTP-GGUF",
@@ -30,7 +29,6 @@ pinned = [
   "bartowski/UI-Venus-2-9B-GGUF",
   "bartowski/ukisai_Swift-Qwen3.8-27b-GGUF",
   "Blackfrost-AI/Qwen3.8-27B-ABLITERATED-GGUF",
-  "Blackfrost-AI/TERNARY-BONSAI-2-27B-DERISKED-GGUF",
   "BoldingBuilds/Ternary-Bonsai-2-27B-Abliterated-PQ2_0-MTP-GGUF",
   "BoldingBuilds/Ternary-Bonsai-2-27B-Abliterated-PTQ1_0-GGUF",
   "Bucoid/Qwen3.8-27B-Heretic-Ara-16GB-VRAM-IQ4-XS-MTP-GGUF",
@@ -88,9 +86,6 @@ pinned = [
   "LessThanThreeAI/Qwen3.8-27B-Humanlike-Chat-GGUF",
   "lmstudio-community/Inkling-2-Mini-GGUF",
   "lmstudio-community/Qwen4-35B-A3B-GGUF",
-  "LuffyTheFox/Qwen3.6-35B-A3B-Uncensored-Genesis-Final-GGUF",
-  "LuffyTheFox/Qwen3.6-35B-A3B-Uncensored-Genesis-Hermes-Final-GGUF",
-  "LuffyTheFox/Swift-Qwen3.8-27B-Genesis-GGUF",
   "mondk/MiniCPM5-2B-Abliterated-Uncensored-GGUF",
   "mradermacher/gemma-4-26B-A4B-it-ultra-uncensored-heretic-i1-GGUF",
   "mradermacher/GUI-Owl-1.5-2B-Instruct-GGUF",
@@ -188,10 +183,11 @@ exclude_repos = [
   "datalab-to/surya-ocr-2.5-gguf",
 ]
 
-# Leave out an entry by its own `safety` block: it holds code or `trust_remote_code`, it holds a file that
-# unpickles, or Hugging Face's scan and the licence are both unknown. Pinned repositories are judged too.
-exclude_code = true
-exclude_pickle = true
+# Leave out an entry whose Hugging Face scan and licence are both unknown. `code` and `pickle` stay off here:
+# they come from `.py` and `.bin` files beside the GGUF ones, which the app never downloads, and turning them on
+# dropped granite, Hy-MT2, Phi-4-mini and other sound models. Pinned repositories are judged too.
+exclude_code = false
+exclude_pickle = false
 exclude_unverified = true
 
 # Leave out a repository from the list with fewer downloads over the last 30 days. Pinned ones are not judged.
@@ -201,3 +197,6 @@ min_downloads_30d = 1000
 # A young repository with many likes and few downloads may have bought its likes. Left off: on today's data it
 # would remove only honest repositories (a maker's own release).
 # likes_over_downloads = { min_likes = 15, max_downloads = 2000, max_age_days = 90 }
+
+# Leave out a repository from the list with no README and no likes: test uploads and run dumps. Pinned ones are not judged.
+exclude_bare = true
