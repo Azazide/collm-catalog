@@ -1,0 +1,27 @@
+name: Check
+
+# Formatting, lints and tests on every change to the generator. The nightly catalog commits touch only the JSON files
+# and do not start it.
+on:
+  push:
+    branches: [main]
+    paths: ['src/**', 'tests/**', 'Cargo.toml', 'Cargo.lock', 'rustfmt.toml', 'curated.toml', 'mlx.toml', '.github/workflows/**']
+  pull_request:
+    paths: ['src/**', 'tests/**', 'Cargo.toml', 'Cargo.lock', 'rustfmt.toml', 'curated.toml', 'mlx.toml', '.github/workflows/**']
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - run: rustup component add rustfmt clippy
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
