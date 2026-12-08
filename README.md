@@ -19,7 +19,7 @@ https://raw.githubusercontent.com/Azazide/collm-catalog/main/mlx.json
 A header line, then one model per line, sorted by owner and name, so a night's change is a clean diff.
 
 ```json
-{"format":1,"rules":9,"models":[
+{"format":1,"rules":10,"models":[
 {"model_name":"owner/name", …},
 …
 ]}
@@ -56,9 +56,13 @@ A sorted list, each from something checkable in the repository: `vision`, `audio
 Manual choices live in [`curated.toml`](curated.toml) and [`mlx.toml`](mlx.toml): size limits, pinned repositories, and exclusions. An unknown key is an error.
 
 - `exclude_repos`: named repositories, in any case; beats `pinned` (and `[[mark]]`).
+- `exclude_name_words`: words in `owner/name`, any case: `embed` catches `Qwen3-Embedding`, `lora` does not catch `Flora`.
 - `exclude_code`, `exclude_pickle`, `exclude_unverified`: leave out an entry whose `safety` says `code`, says `pickle`, or has both `scan` and `license` unknown. A `[[mark]]`ed MLX repository is spared.
 - `min_downloads_30d`: leave out a listed repository with fewer downloads over 30 days (0 is off). Pinned and marked ones, and other quantizations of a taken MLX model, are not judged.
 - `likes_over_downloads = { min_likes, max_downloads, max_age_days }`: leave out a young repository with many likes and few downloads. Off when absent.
+- `exclude_bare`: leave out a listed repository with no README and no likes.
+
+A pinned or marked repository that does not make it into the file is printed as a warning, with the reason.
 
 ## Run the generator
 
@@ -72,9 +76,9 @@ cargo test                                                 # offline, recorded f
 
 Flags: `--engine gguf|mlx`, `--out FILE`, `--curated FILE`, `--refresh` (reread everything), `--force` (write even if it shrank). `HF_TOKEN` only raises the rate limit.
 
-Each run starts from the last file and rereads only repositories whose commit changed. Exit codes: `0` written, `1` failed, `2` the result looks like a failed run (under 70% of the last file, too small, or hash/license coverage dropped over 20 points). On `1` and `2` the file is untouched.
+Each run starts from the last file and rereads only repositories whose commit changed. Exit codes: `0` written, `1` failed, `2` the result looks like a failed run (under 70% of the last file, under 70% of its models kept, too small, or hash/license coverage dropped over 20 points). On `1` and `2` the file is untouched.
 
-[`update.yml`](.github/workflows/update.yml) builds and pushes each file nightly, and rereads everything on Sundays.
+[`update.yml`](.github/workflows/update.yml) builds and pushes each file nightly, rereads everything on Sundays, and deletes runs older than a week. [`check.yml`](.github/workflows/check.yml) runs `cargo fmt`, `clippy` and the tests on every change to the code.
 
 ## Verify a download
 
