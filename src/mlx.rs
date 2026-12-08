@@ -22,7 +22,8 @@ use crate::describe;
 use crate::hf::{Hf, HfError, Repo, TreeEntry, encode_path};
 use crate::kept;
 use crate::model::{Health, carry, is_repo_id};
-use crate::safety::{self, Evidence, LicenseClass, Safety, Scan};
+use crate::exclusions::{Exclusions, InflatedLikes, check_repos};
+use crate::safety::{self, Evidence, Safety};
 use crate::select::{Reason, split_id};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -35,14 +36,16 @@ pub const ENGINE: &str = "mlx";
 /// entries [`RULE_CHANGES`] says it touched, every one for a version it does not name. Version 10 added the fields of a full
 /// read (`params`, `safety`, ...) and names no change, so every entry is read once more. Version 11 reads the window an
 /// Inkling 2 states only as `text_config.model_max_length`. Version 12 offers a Qwen4 folder that keeps its vision tower with
-/// pictures (`qwen4_moe` joined `vision_model_types`).
-pub const RULES: u32 = 12;
+/// pictures (`qwen4_moe` joined `vision_model_types`). Version 13 added `min_downloads_30d` and `likes_over_downloads`; they judge the list and
+/// the entries as they stand, so no entry is read again.
+pub const RULES: u32 = 13;
 
 /// What each version of [`RULES`] changed (`model::Touched`).
 pub const RULE_CHANGES: &[(u32, crate::model::Touched)] =
     &[
         (11, crate::model::Touched::Architectures(&["inkling2", "inkling2_loop"])),
         (12, crate::model::Touched::Architectures(&["qwen4_moe", "qwen4_moe_text"])),
+        (13, crate::model::Touched::Architectures(&[])),
     ];
 
 /// Whether the weights are named in a layout the engine's port of the architecture cannot load. Inkling 2 loads from mlx-lm
@@ -135,6 +138,12 @@ pub struct MlxCurated {
     /// Leave out an entry whose `safety.scan` and `safety.license` are both `unknown`. A `[[mark]]`ed one stays.
     #[serde(default)]
     pub exclude_unverified: bool,
+    /// Drop a model from the list that has fewer downloads over 30 days; 0 is off. Pinned, marked and other
+    /// quantizations of a taken model are not judged by it.
+    #[serde(default)]
+    pub min_downloads_30d: u64,
+    #[serde(default)]
+    pub likes_over_downloads: Option<InflatedLikes>,
     /// The models the app's author ran in Collm: each entry's `collm` mark (`[[mark]]` in mlx.toml). A marked repository
     /// is always listed, as a pinned one is.
     #[serde(default, rename = "mark")]
@@ -248,11 +257,7 @@ fn default_bits() -> Vec<u64> {
 impl MlxCurated {
     pub fn parse(text: &str) -> Result<MlxCurated, String> {
         let curated: MlxCurated = toml::from_str(text).map_err(|e| format!("mlx.toml: {e}"))?;
-        for id in &curated.exclude_repos {
-            if !is_repo_id(id) {
-                return Err(format!("mlx.toml: exclude_repos: `{id}` is not owner/name"));
-            }
-        }
+        check_repos("mlx.toml", &curated.exclude_repos)?;
         let mut seen = HashSet::new();
         for entry in &curated.marks {
             if !is_repo_id(&entry.repo) {
@@ -271,39 +276,34 @@ impl MlxCurated {
 
     /// The repositories always listed: the pinned ones, then the marked ones not pinned already; never one on `exclude_repos`.
     pub fn always_listed(&self) -> Vec<String> {
-        let mut ids: Vec<String> = self.pinned.iter().filter(|id| !self.is_excluded_repo(id)).cloned().collect();
+        let mut ids: Vec<String> = self.pinned.iter().filter(|id| !self.exclusions().names(id)).cloned().collect();
         for entry in &self.marks {
-            if !self.is_excluded_repo(&entry.repo) && !ids.iter().any(|id| id.eq_ignore_ascii_case(&entry.repo)) {
+            if !self.exclusions().names(&entry.repo) && !ids.iter().any(|id| id.eq_ignore_ascii_case(&entry.repo)) {
                 ids.push(entry.repo.clone());
             }
         }
         ids
     }
 
-    fn is_excluded_repo(&self, id: &str) -> bool {
-        self.exclude_repos.iter().any(|r| r.eq_ignore_ascii_case(id))
+    pub fn exclusions(&self) -> Exclusions<'_> {
+        Exclusions {
+            repos: &self.exclude_repos,
+            code: self.exclude_code,
+            pickle: self.exclude_pickle,
+            unverified: self.exclude_unverified,
+            min_downloads_30d: self.min_downloads_30d,
+            inflated_likes: self.likes_over_downloads,
+        }
     }
 
-    /// Why an entry's own safety block (the one written into it) keeps it out, if it does. A `[[mark]]`ed repository is
-    /// never left out by these three rules; `exclude_repos` is judged elsewhere and beats the mark.
+    /// Why the entry's own safety block keeps it out. A marked repository is never left out by these rules.
     pub fn safety_exclusion(&self, model: &MlxModel) -> Option<Reason> {
         self.safety_exclusion_of(&model.model_name, model.safety.as_ref()?)
     }
 
-    /// The same rule for a repository and the safety block about to be written into its entry.
     fn safety_exclusion_of(&self, id: &str, safety: &Safety) -> Option<Reason> {
-        if self.marks.iter().any(|m| m.repo.eq_ignore_ascii_case(id)) {
-            return None;
-        }
-        if self.exclude_code && safety.code {
-            Some(Reason::ExcludedCode)
-        } else if self.exclude_pickle && safety.pickle {
-            Some(Reason::ExcludedPickle)
-        } else if self.exclude_unverified && safety.scan == Scan::Unknown && safety.license == LicenseClass::Unknown {
-            Some(Reason::ExcludedUnverified)
-        } else {
-            None
-        }
+        let marked = self.marks.iter().any(|m| m.repo.eq_ignore_ascii_case(id));
+        self.exclusions().safety(safety, marked)
     }
 
     fn loads(&self, model_type: &str) -> bool {
@@ -663,7 +663,7 @@ enum Outcome {
 /// Counts a refusal; the ones the owner's lists decide (not the repository's own shape) are also told in the log.
 fn note_rejected(stats: &mut Stats, log: &mut dyn FnMut(String), id: &str, reason: Reason) {
     *stats.rejected.entry(reason).or_default() += 1;
-    if matches!(reason, Reason::ExcludedRepo | Reason::ExcludedCode | Reason::ExcludedPickle | Reason::ExcludedUnverified) {
+    if reason.is_owners_choice() {
         log(format!("{id}: left out: {}", reason.text()));
     }
 }
@@ -716,7 +716,7 @@ fn prefilter(curated: &MlxCurated, repo: &Repo) -> Result<(), Reason> {
     if curated.exclude_developers.iter().any(|d| d.eq_ignore_ascii_case(owner)) {
         return Err(Reason::ExcludedDeveloper);
     }
-    if curated.is_excluded_repo(&repo.id) {
+    if curated.exclusions().names(&repo.id) {
         return Err(Reason::ExcludedRepo);
     }
     let name = repo.id.to_lowercase();
@@ -769,7 +769,7 @@ fn still_allowed(curated: &MlxCurated, model: &MlxModel) -> bool {
     let Some((owner, _)) = split_id(&model.model_name) else { return false };
     let name = model.model_name.to_lowercase();
     curated.loads(&model.architecture)
-        && !curated.is_excluded_repo(&model.model_name)
+        && !curated.exclusions().names(&model.model_name)
         && curated.safety_exclusion(model).is_none()
         && !curated.exclude_developers.iter().any(|d| d.eq_ignore_ascii_case(owner))
         && !curated.exclude_name_contains.iter().any(|part| name.contains(&part.to_lowercase()))
@@ -862,9 +862,13 @@ pub fn build_with(
                 note_rejected(&mut stats, log, &repo.id, reason);
                 continue;
             }
+            let is_pinned = pinned.contains(&key);
+            if !is_pinned && let Some(reason) = curated.exclusions().popularity(&repo, today) {
+                note_rejected(&mut stats, log, &repo.id, reason);
+                continue;
+            }
             seen.insert(key);
             stats.examined += 1;
-            let is_pinned = pinned.contains(&repo.id.to_lowercase());
             if !is_pinned {
                 looked_into += 1;
                 pending += 1;
@@ -1002,7 +1006,7 @@ pub fn build_with(
 
     // An entry kept after an error or carried over was not judged by `process`: the exclusions apply to it as well.
     models.retain(|m| {
-        let reason = if curated.is_excluded_repo(&m.model_name) { Some(Reason::ExcludedRepo) } else { curated.safety_exclusion(m) };
+        let reason = if curated.exclusions().names(&m.model_name) { Some(Reason::ExcludedRepo) } else { curated.safety_exclusion(m) };
         match reason {
             Some(reason) => {
                 note_rejected(&mut stats, log, &m.model_name, reason);
@@ -1731,6 +1735,49 @@ mod tests {
         assert_eq!(catalog.models[2].bits, Some(4));
         assert!(fake.asked.lock().unwrap().contains(&"search o Big".to_string()), "{:?}", fake.asked.lock().unwrap());
         assert_eq!(stats.rejected.get(&Reason::UnsupportedQuantization).copied(), Some(1));
+    }
+
+    #[test]
+    fn a_download_floor_judges_the_models_of_the_list_and_never_a_pinned_one_or_another_quantization_of_a_taken_model() {
+        let tok = tokenizer_config();
+        let cfg = config(",\"quantization\":{\"group_size\":64,\"bits\":4}");
+        let owned = [("config.json", cfg), ("tokenizer.json", "{}".to_string()), ("tokenizer_config.json", tok)];
+        let refs: Vec<(&str, &str)> = owned.iter().map(|(a, b)| (*a, b.as_str())).collect();
+        let mut fake = Fake::default();
+        for id in ["o/Big-4bit", "o/Big-3bit", "p/Tiny-4bit", "q/Pinned-4bit"] {
+            fake = fake.with(id, "qwen3", &refs, &["model.safetensors"]);
+        }
+        for repo in &mut fake.repos {
+            repo.downloads = if repo.id == "o/Big-4bit" { 5000 } else { 10 };
+        }
+        // The 3-bit one is not on the list: only the search of its owner finds it.
+        fake.unlisted = fake.repos.iter().filter(|r| r.id == "o/Big-3bit").cloned().collect();
+        let curated = with_toml("min_downloads_30d = 1000\npinned = [\"q/Pinned-4bit\"]\n");
+        let (catalog, stats) = build(&fake, &curated, &MlxCatalog::empty(), &mut |_| {}).unwrap();
+        assert_eq!(names(&catalog), ["o/Big-3bit", "o/Big-4bit", "q/Pinned-4bit"]);
+        assert_eq!(stats.rejected.get(&Reason::TooFewDownloads), Some(&1));
+        let (all, _) = build(&fake, &with_toml(""), &MlxCatalog::empty(), &mut |_| {}).unwrap();
+        assert_eq!(all.models.len(), 4, "off by default");
+    }
+
+    #[test]
+    fn the_likes_rule_reads_from_the_toml_and_is_judged_on_the_list_with_the_given_day() {
+        let tok = tokenizer_config();
+        let cfg = config(",\"quantization\":{\"group_size\":64,\"bits\":4}");
+        let owned = [("config.json", cfg), ("tokenizer.json", "{}".to_string()), ("tokenizer_config.json", tok)];
+        let refs: Vec<(&str, &str)> = owned.iter().map(|(a, b)| (*a, b.as_str())).collect();
+        let mut fake = Fake::default().with("o/Hyped-4bit", "qwen3", &refs, &["model.safetensors"]);
+        fake.repos[0].downloads = 300;
+        fake.repos[0].likes = 40;
+        fake.repos[0].created_at = Some("2026-11-20T00:00:00.000Z".into());
+        let curated = with_toml("likes_over_downloads = { min_likes = 15, max_downloads = 2000, max_age_days = 90 }\n");
+        let day = |today: &str| {
+            build_with(&fake, &curated, &MlxCatalog::empty(), &MlxCatalog::empty(), false, today, &mut |_| {}).unwrap()
+        };
+        let (young, stats) = day("2026-12-08");
+        assert!(young.models.is_empty());
+        assert_eq!(stats.rejected.get(&Reason::InflatedLikes), Some(&1));
+        assert_eq!(day("2027-06-01").0.models.len(), 1, "no longer young");
     }
 
     #[test]

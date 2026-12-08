@@ -4,6 +4,7 @@
 //! The choices a person makes live in `curated.toml`; what makes a repository a chat model at all
 //! is here.
 
+use crate::exclusions::{Exclusions, InflatedLikes, check_repos};
 use crate::hf::Repo;
 use serde::Deserialize;
 
@@ -32,6 +33,24 @@ pub struct Curated {
     /// GGUF architectures that are not language models.
     #[serde(default)]
     pub exclude_architectures: Vec<String>,
+    /// Repositories never listed, as "owner/name" in any case: stronger than `pinned`.
+    #[serde(default)]
+    pub exclude_repos: Vec<String>,
+    /// Leave out an entry whose `safety.code` is true.
+    #[serde(default)]
+    pub exclude_code: bool,
+    /// Leave out an entry whose `safety.pickle` is true.
+    #[serde(default)]
+    pub exclude_pickle: bool,
+    /// Leave out an entry whose `safety.scan` and `safety.license` are both `unknown`.
+    #[serde(default)]
+    pub exclude_unverified: bool,
+    /// Leave out a listed repository downloaded less than this over the last 30 days; 0 is off. Not a pinned one.
+    #[serde(default)]
+    pub min_downloads_30d: u64,
+    /// Leave out a young repository with many likes and few downloads (see [`InflatedLikes`]); off when absent. Not a pinned one.
+    #[serde(default)]
+    pub likes_over_downloads: Option<InflatedLikes>,
 }
 
 fn default_max_models() -> usize {
@@ -54,13 +73,38 @@ impl Default for Curated {
             exclude_developers: Vec::new(),
             exclude_name_contains: Vec::new(),
             exclude_architectures: Vec::new(),
+            exclude_repos: Vec::new(),
+            exclude_code: false,
+            exclude_pickle: false,
+            exclude_unverified: false,
+            min_downloads_30d: 0,
+            likes_over_downloads: None,
         }
     }
 }
 
 impl Curated {
     pub fn parse(text: &str) -> Result<Curated, String> {
-        toml::from_str(text).map_err(|e| format!("curated.toml: {e}"))
+        let curated: Curated = toml::from_str(text).map_err(|e| format!("curated.toml: {e}"))?;
+        check_repos("curated.toml", &curated.exclude_repos)?;
+        Ok(curated)
+    }
+
+    /// The exclusions of this file, judged by the code both catalogs share.
+    pub fn exclusions(&self) -> Exclusions<'_> {
+        Exclusions {
+            repos: &self.exclude_repos,
+            code: self.exclude_code,
+            pickle: self.exclude_pickle,
+            unverified: self.exclude_unverified,
+            min_downloads_30d: self.min_downloads_30d,
+            inflated_likes: self.likes_over_downloads,
+        }
+    }
+
+    /// The repositories to be asked for one by one: the pinned ones, less any on `exclude_repos`.
+    pub fn always_listed(&self) -> Vec<String> {
+        self.pinned.iter().filter(|id| !self.exclusions().names(id)).cloned().collect()
     }
 }
 
@@ -98,14 +142,18 @@ pub enum Reason {
     UnreadableLayout,
     /// Hugging Face's security scan flags files of the repository.
     Flagged,
-    /// MLX: the repository is on `exclude_repos` of mlx.toml (stronger than a pin or a mark).
+    /// The repository is on `exclude_repos` (stronger than a pin or a mark).
     ExcludedRepo,
-    /// MLX: `exclude_code` is on and the repository holds code that would run (`safety.code`).
+    /// `exclude_code` is on and the repository holds code that would run (`safety.code`).
     ExcludedCode,
-    /// MLX: `exclude_pickle` is on and the repository holds a file that unpickles (`safety.pickle`).
+    /// `exclude_pickle` is on and the repository holds a file that unpickles (`safety.pickle`).
     ExcludedPickle,
-    /// MLX: `exclude_unverified` is on and neither the scan nor the licence is known (`safety.scan` and `safety.license` both `unknown`).
+    /// `exclude_unverified` is on and neither the scan nor the licence is known (`safety.scan` and `safety.license` both `unknown`).
     ExcludedUnverified,
+    /// `min_downloads_30d` is set and the repository is downloaded less.
+    TooFewDownloads,
+    /// `likes_over_downloads` is set and the repository has many likes for its downloads and its age.
+    InflatedLikes,
 }
 
 impl Reason {
@@ -136,7 +184,22 @@ impl Reason {
             Reason::ExcludedCode => "it needs code of the repository to run (exclude_code)",
             Reason::ExcludedPickle => "it holds a file that unpickles (exclude_pickle)",
             Reason::ExcludedUnverified => "neither Hugging Face's scan nor the licence is known (exclude_unverified)",
+            Reason::TooFewDownloads => "downloaded less than min_downloads_30d over the last 30 days",
+            Reason::InflatedLikes => "many likes for few downloads and a young repository (likes_over_downloads)",
         }
+    }
+
+    /// Whether the owner's own lists decided it (not the repository's shape): the run's log says which repository and why.
+    pub fn is_owners_choice(self) -> bool {
+        matches!(
+            self,
+            Reason::ExcludedRepo
+                | Reason::ExcludedCode
+                | Reason::ExcludedPickle
+                | Reason::ExcludedUnverified
+                | Reason::TooFewDownloads
+                | Reason::InflatedLikes
+        )
     }
 }
 
@@ -170,6 +233,9 @@ pub fn prefilter(curated: &Curated, repo: &Repo) -> Result<(), Reason> {
         .any(|d| d.eq_ignore_ascii_case(owner))
     {
         return Err(Reason::ExcludedDeveloper);
+    }
+    if curated.exclusions().names(&repo.id) {
+        return Err(Reason::ExcludedRepo);
     }
     let name = repo.id.to_lowercase();
     if curated

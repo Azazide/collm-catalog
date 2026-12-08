@@ -1380,11 +1380,14 @@ fn an_entry_with_no_architecture_is_read_again_whenever_a_change_names_architect
 }
 
 #[test]
-fn the_rules_of_this_version_read_every_entry_of_the_last_one_once() {
-    assert_eq!(RULES, 8);
+fn the_exclusion_keys_of_version_9_read_no_entry_again_and_version_7_still_reads_all() {
+    assert_eq!(RULES, 9);
     let (catalog, _, _) = run(&Fake::recorded(), &Curated::default(), &Catalog::empty());
-    let old = Catalog::from_text(&render(&catalog).replace(&format!("\"rules\":{RULES}"), "\"rules\":7"));
-    assert!(old.carried(false).models.is_empty());
+    let from = |version: u32| {
+        Catalog::from_text(&render(&catalog).replace(&format!("\"rules\":{RULES}"), &format!("\"rules\":{version}")))
+    };
+    assert_eq!(from(8).carried(false).models, catalog.models, "9 only adds exclusions, applied to entries as they stand");
+    assert!(from(7).carried(false).models.is_empty(), "8 named no change: everything is read");
 }
 
 #[test]
@@ -1418,4 +1421,118 @@ fn a_fall_of_more_than_twenty_points_in_hashes_or_licences_is_a_failed_run() {
     assert_eq!((bad.hashed, bad.licensed), (0.0, 0.0));
     assert!(check_health(Some(health), Some(bad), 0.2).is_err());
     assert_eq!(Catalog::empty().health(), None);
+}
+
+/// Code, pickle, unknown scan and licence, and a clean one; each has the scan finished except the unverified one.
+fn risky_fake() -> Fake {
+    let mut fake = synthetic(vec![
+        sized("o/Code-GGUF", 7_000_000_000, 1),
+        sized("o/Pick-GGUF", 7_000_000_000, 1),
+        bare("o/Unk-GGUF", &[], "qwen3", Some(TEMPLATE)),
+        sized("o/Clean-GGUF", 7_000_000_000, 1),
+    ]);
+    fake.trees.insert("o/Code-GGUF".into(), tree_of(&["m-Q4.gguf", "modeling_x.py"]));
+    fake.trees.insert("o/Pick-GGUF".into(), tree_of(&["m-Q4.gguf", "pytorch_model.bin"]));
+    fake.trees.insert("o/Unk-GGUF".into(), tree_of(&["m-Q4.gguf"]));
+    fake.trees.insert("o/Clean-GGUF".into(), tree_of(&["m-Q4.gguf"]));
+    for id in ["o/Code-GGUF", "o/Pick-GGUF", "o/Clean-GGUF"] {
+        fake.security.insert(id.into(), RepoSecurity { scans_done: true, files_with_issues: vec![] });
+    }
+    fake
+}
+
+fn with_toml(extra: &str) -> Curated {
+    Curated::parse(extra).unwrap()
+}
+
+#[test]
+fn the_three_safety_rules_each_leave_out_their_own_entries_only() {
+    let fake = risky_fake();
+    let (all, _, _) = run(&fake, &Curated::default(), &Catalog::empty());
+    assert_eq!(names(&all), ["o/Clean-GGUF", "o/Code-GGUF", "o/Pick-GGUF", "o/Unk-GGUF"]);
+
+    let (c, stats, _) = run(&fake, &with_toml("exclude_code = true"), &Catalog::empty());
+    assert_eq!(names(&c), ["o/Clean-GGUF", "o/Pick-GGUF", "o/Unk-GGUF"]);
+    assert_eq!(stats.rejected.get(&Reason::ExcludedCode), Some(&1));
+
+    let (c, stats, _) = run(&fake, &with_toml("exclude_pickle = true"), &Catalog::empty());
+    assert_eq!(names(&c), ["o/Clean-GGUF", "o/Code-GGUF", "o/Unk-GGUF"]);
+    assert_eq!(stats.rejected.get(&Reason::ExcludedPickle), Some(&1));
+
+    let (c, stats, log) = run(&fake, &with_toml("exclude_unverified = true"), &Catalog::empty());
+    assert_eq!(names(&c), ["o/Clean-GGUF", "o/Code-GGUF", "o/Pick-GGUF"]);
+    assert_eq!(stats.rejected.get(&Reason::ExcludedUnverified), Some(&1));
+    assert!(log.iter().any(|l| l.contains("o/Unk-GGUF") && l.contains("exclude_unverified")), "{log:?}");
+}
+
+#[test]
+fn the_safety_rules_also_reach_an_entry_that_is_reused_or_kept_after_an_error() {
+    let fake = risky_fake();
+    let (first, _, _) = run(&fake, &Curated::default(), &Catalog::empty());
+    let rules = with_toml("exclude_code = true\nexclude_pickle = true\nexclude_unverified = true");
+    let (again, stats, _) = run(&fake, &rules, &first.carried(false));
+    assert_eq!(names(&again), ["o/Clean-GGUF"]);
+    assert_eq!(stats.reused, 1);
+
+    // The repository no longer answers: its old entry is kept, and still judged.
+    let mut broken = risky_fake();
+    broken.tree_fails.insert("o/Code-GGUF".into());
+    for page in &mut broken.pages {
+        for repo in page.iter_mut() {
+            repo.sha = Some("fedcba9876543210fedcba9876543210fedcba98".into());
+        }
+    }
+    let (kept, _, _) = run(&broken, &with_toml("exclude_code = true"), &first.carried(false));
+    assert!(!names(&kept).contains(&"o/Code-GGUF".to_string()), "{:?}", names(&kept));
+}
+
+#[test]
+fn exclude_repos_beats_a_pin_in_any_case_and_a_bad_name_is_an_error() {
+    let fake = risky_fake();
+    let toml = "pinned = [\"o/clean-gguf\"]\nexclude_repos = [\"O/CLEAN-GGUF\"]";
+    let (c, stats, log) = run(&fake, &with_toml(toml), &Catalog::empty());
+    assert_eq!(names(&c), ["o/Code-GGUF", "o/Pick-GGUF", "o/Unk-GGUF"]);
+    assert_eq!(stats.rejected.get(&Reason::ExcludedRepo), Some(&1));
+    assert!(log.iter().any(|l| l.contains("o/Clean-GGUF") && l.contains("exclude_repos")), "{log:?}");
+    assert!(fake.called("repo:o/Clean-GGUF").is_empty(), "a pinned repository on the list is not asked for");
+    assert!(Curated::parse("exclude_repos = [\"nope\"]").unwrap_err().contains("owner/name"));
+    assert!(Curated::parse("exclude_repo = []").is_err(), "an unknown key is an error");
+}
+
+#[test]
+fn a_low_download_count_leaves_out_a_listed_repository_but_not_a_pinned_one() {
+    let mut fake = risky_fake();
+    fake.set_downloads("o/Code-GGUF", 999);
+    fake.set_downloads("o/Pick-GGUF", 1000);
+    fake.set_downloads("o/Clean-GGUF", 10);
+    fake.set_downloads("o/Unk-GGUF", 5000);
+    let toml = "min_downloads_30d = 1000\npinned = [\"o/Clean-GGUF\"]";
+    let (c, stats, _) = run(&fake, &with_toml(toml), &Catalog::empty());
+    assert_eq!(names(&c), ["o/Clean-GGUF", "o/Pick-GGUF", "o/Unk-GGUF"]);
+    assert_eq!(stats.rejected.get(&Reason::TooFewDownloads), Some(&1));
+    let (all, _, _) = run(&fake, &Curated::default(), &Catalog::empty());
+    assert_eq!(all.models.len(), 4, "off by default");
+}
+
+#[test]
+fn many_likes_for_few_downloads_on_a_young_repository_leave_it_out() {
+    let mut fake = risky_fake();
+    for page in &mut fake.pages {
+        for repo in page.iter_mut() {
+            repo.downloads = 500;
+            repo.created_at = Some("2026-11-01T00:00:00.000Z".into());
+            repo.likes = if repo.id == "o/Code-GGUF" { 40 } else { 1 };
+        }
+    }
+    let curated = with_toml("likes_over_downloads = { min_likes = 15, max_downloads = 2000, max_age_days = 90 }");
+    let mut log = Vec::new();
+    let (c, stats) =
+        build_with(&fake, &curated, &Catalog::empty(), &Catalog::empty(), "2026-12-08", &mut |l| log.push(l)).unwrap();
+    assert_eq!(names(&c), ["o/Clean-GGUF", "o/Pick-GGUF", "o/Unk-GGUF"]);
+    assert_eq!(stats.rejected.get(&Reason::InflatedLikes), Some(&1));
+    // The same repository a year later is not young.
+    let (late, _) =
+        build_with(&fake, &curated, &Catalog::empty(), &Catalog::empty(), "2027-12-08", &mut |_| {}).unwrap();
+    assert_eq!(late.models.len(), 4);
+    assert!(Curated::parse("likes_over_downloads = { min_likes = 1 }").is_err(), "all three values are needed");
 }

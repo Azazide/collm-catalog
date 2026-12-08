@@ -115,9 +115,10 @@ pub fn build_with(
     let claims = classify::MakerClaims::default();
     // Pinned repositories are on top of the limits: `max_models` and `max_candidates` are about what
     // the list gives, so pinning a model never costs the catalog one that is not pinned.
-    let pinned: HashSet<String> = curated.pinned.iter().map(|id| id.to_lowercase()).collect();
+    let always = curated.always_listed();
+    let pinned: HashSet<String> = always.iter().map(|id| id.to_lowercase()).collect();
     // A pinned repository the list's pages showed is read from them; the rest are asked for one by one when the list is done.
-    let mut late: VecDeque<&String> = curated.pinned.iter().collect();
+    let mut late: VecDeque<&String> = always.iter().collect();
     let mut taken = 0usize;
     let mut looked_into = 0usize;
 
@@ -168,12 +169,16 @@ pub fn build_with(
             continue;
         }
         if let Err(reason) = select::prefilter(curated, &repo) {
-            *stats.rejected.entry(reason).or_default() += 1;
+            note_rejected(&mut stats, log, &repo.id, reason);
+            continue;
+        }
+        let is_pinned = pinned.contains(&key);
+        if !is_pinned && let Some(reason) = curated.exclusions().popularity(&repo, today) {
+            note_rejected(&mut stats, log, &repo.id, reason);
             continue;
         }
         seen.insert(key.clone());
         stats.examined += 1;
-        let is_pinned = pinned.contains(&key);
         if !is_pinned {
             looked_into += 1;
         }
@@ -202,9 +207,7 @@ pub fn build_with(
                 ));
                 models.push(model);
             }
-            Ok(Outcome::Rejected(reason)) => {
-                *stats.rejected.entry(reason).or_default() += 1;
-            }
+            Ok(Outcome::Rejected(reason)) => note_rejected(&mut stats, log, &repo.id, reason),
             Err(e) => {
                 log(format!("{}: {e}", repo.id));
                 match before.get(&key).or_else(|| last.get(&key)) {
@@ -218,6 +221,20 @@ pub fn build_with(
         }
     }
 
+    // An entry kept after an error was not judged by `process`.
+    models.retain(|m| {
+        let rules = curated.exclusions();
+        let id = m.repo_id();
+        let reason = if rules.names(&id) {
+            Some(Reason::ExcludedRepo)
+        } else {
+            m.safety.as_ref().and_then(|s| rules.safety(s, false))
+        };
+        if let Some(reason) = reason {
+            note_rejected(&mut stats, log, &id, reason);
+        }
+        reason.is_none()
+    });
     drop_shared_blurbs(&mut models, &notes);
     models.sort_by_key(|m| m.model_name.to_lowercase());
     Ok((
@@ -228,6 +245,13 @@ pub fn build_with(
         },
         stats,
     ))
+}
+
+fn note_rejected(stats: &mut Stats, log: &mut dyn FnMut(String), id: &str, reason: Reason) {
+    *stats.rejected.entry(reason).or_default() += 1;
+    if reason.is_owners_choice() {
+        log(format!("{id}: left out: {}", reason.text()));
+    }
 }
 
 fn process(
@@ -243,6 +267,9 @@ fn process(
     if let Some(old) = old.filter(|o| o.sha == listed_sha) {
         if select::architecture_excluded(curated, &old.architecture) {
             return Ok(Outcome::Rejected(Reason::ExcludedArchitecture));
+        }
+        if let Some(reason) = old.safety.as_ref().and_then(|s| curated.exclusions().safety(s, false)) {
+            return Ok(Outcome::Rejected(reason));
         }
         let mut model = old.clone();
         model.downloads = repo.downloads;
@@ -346,6 +373,9 @@ fn process(
     }) else {
         return Ok(Outcome::Rejected(Reason::Flagged));
     };
+    if let Some(reason) = curated.exclusions().safety(&safety, false) {
+        return Ok(Outcome::Rejected(reason));
+    }
     // A projector's summary counts the projector's parameters, not the model's.
     let params = if projector { None } else { safety::params(gguf.total) };
     let note = describe::base_model_note(&detail.tags);
