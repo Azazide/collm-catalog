@@ -91,3 +91,24 @@ jobs:
         run: |
           echo "::error::The GGUF catalog step ${{ steps.gguf.outcome }}, the MLX catalog step ${{ steps.mlx.outcome }}."
           exit 1
+
+  # Finished runs older than a week are deleted, whatever the update did; the run in progress is never touched. A job of
+  # its own, so the one that builds and pushes keeps the narrow permissions.
+  cleanup:
+    needs: update
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: write
+    steps:
+      - name: Delete old runs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cutoff=$(date -u -d '7 days ago' +%Y-%m-%dT%H:%M:%SZ)
+          gh api --paginate "repos/${{ github.repository }}/actions/runs?status=completed&per_page=100" \
+            --jq ".workflow_runs[] | select(.created_at < \"$cutoff\") | .id" |
+          while read -r id; do
+            gh api -X DELETE "repos/${{ github.repository }}/actions/runs/$id" > /dev/null
+          done
