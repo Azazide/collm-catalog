@@ -50,6 +50,14 @@ impl Stats {
         self.why.insert(id.to_lowercase(), error.to_string());
     }
 
+    /// A pinned repository Hugging Face answers for under another name was renamed: the pin should say the new one.
+    pub fn note_rename(&mut self, log: &mut dyn FnMut(String), pinned: &str, now: &str) {
+        if !pinned.eq_ignore_ascii_case(now) {
+            log(format!("pinned {pinned} is now {now}"));
+            self.why.insert(pinned.to_lowercase(), format!("renamed to {now}; pin that name"));
+        }
+    }
+
     /// Fills [`Stats::missing_pins`]: each of `always` that is not among `names`.
     pub fn find_missing_pins<'a>(&mut self, always: &[String], names: impl Iterator<Item = &'a str>) {
         let have: HashSet<String> = names.map(str::to_lowercase).collect();

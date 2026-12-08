@@ -821,7 +821,10 @@ pub fn build_with(
                         continue;
                     }
                     match hf.mlx_repo(id) {
-                        Ok(repo) => repo,
+                        Ok(repo) => {
+                            stats.note_rename(log, id, &repo.id);
+                            repo
+                        }
                         Err(e) => {
                             stats.read_failed(log, id, &e.to_string());
                             let key = id.to_lowercase();

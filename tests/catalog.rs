@@ -1261,3 +1261,16 @@ fn an_unchanged_entry_with_no_description_takes_what_it_was_made_from_from_the_l
     assert_eq!(stats.reused, 4);
     assert_eq!(find(&second, "o/Unk-GGUF").description, "Quantized build of b/Base.");
 }
+
+#[test]
+fn a_pinned_repository_that_was_renamed_is_read_under_its_new_name_and_the_pin_is_reported() {
+    let mut fake = risky_fake();
+    let mut moved = fake.details["o/Clean-GGUF"].clone();
+    moved.id = "new/Clean-GGUF".into();
+    fake.details.insert("old/Clean-GGUF".into(), moved);
+    fake.trees.insert("new/Clean-GGUF".into(), tree_of(&["m-Q4.gguf"]));
+    let (c, stats, _) = run(&fake, &with_toml("pinned = [\"old/Clean-GGUF\"]"), &Catalog::empty());
+    assert!(names(&c).contains(&"new/Clean-GGUF".to_string()));
+    assert_eq!(stats.missing_pins.len(), 1);
+    assert!(stats.missing_pins[0].1.contains("renamed to new/Clean-GGUF"), "{:?}", stats.missing_pins);
+}
