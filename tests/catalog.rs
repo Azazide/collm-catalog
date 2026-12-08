@@ -1246,3 +1246,18 @@ fn a_listed_repository_with_no_readme_and_no_likes_is_left_out_unless_pinned() {
     let (c, _, _) = run(&fake, &with_toml("exclude_bare = true"), &Catalog::empty());
     assert_eq!(c.models.len(), 4);
 }
+
+#[test]
+fn an_unchanged_entry_with_no_description_takes_what_it_was_made_from_from_the_list_s_tags() {
+    let mut fake = risky_fake();
+    let (first, _, _) = run(&fake, &Curated::default(), &Catalog::empty());
+    assert_eq!(find(&first, "o/Unk-GGUF").description, "");
+    for page in &mut fake.pages {
+        for repo in page.iter_mut().filter(|r| r.id == "o/Unk-GGUF") {
+            repo.tags.push("base_model:quantized:b/Base".into());
+        }
+    }
+    let (second, stats, _) = run(&fake, &Curated::default(), &first.carried(false));
+    assert_eq!(stats.reused, 4);
+    assert_eq!(find(&second, "o/Unk-GGUF").description, "Quantized build of b/Base.");
+}

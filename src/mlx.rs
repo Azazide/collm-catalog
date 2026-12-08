@@ -880,6 +880,9 @@ pub fn build_with(
             };
             match outcome {
                 Ok(Outcome::Reused(model)) => {
+                    if let Some(note) = describe::base_model_note(&repo.tags) {
+                        notes.insert(key.clone(), note);
+                    }
                     stats.reused += 1;
                     taken += usize::from(!is_pinned);
                     models.push(model);
@@ -981,6 +984,9 @@ pub fn build_with(
                 let key = repo.id.to_lowercase();
                 match outcome {
                     Ok(Outcome::Reused(model)) => {
+                        if let Some(note) = describe::base_model_note(&repo.tags) {
+                            notes.insert(key.clone(), note);
+                        }
                         stats.reused += 1;
                         siblings += 1;
                         models.push(model);
@@ -1016,7 +1022,10 @@ pub fn build_with(
     let marked = |id: &str| curated.marks.iter().any(|m| m.repo.eq_ignore_ascii_case(id));
     run::drop_excluded(&mut models, &curated.exclusions(), marked, &mut stats, log);
     stats.find_missing_pins(&always, models.iter().map(Entry::name));
-    run::drop_shared_blurbs(&mut models, &notes);
+    // A text the quantizations of one model share is that model's, not a blurb; one quantization with no text takes
+    // its family's.
+    run::drop_shared_blurbs(&mut models, &notes, variant_family);
+    run::fill_from_family(&mut models, variant_family);
     models.sort_by_key(|m| m.model_name.to_lowercase());
     Ok((MlxCatalog { format: FORMAT, engine: ENGINE.to_string(), rules: RULES, models }, stats))
 }
@@ -1084,6 +1093,12 @@ fn process(
         // The list's tags are this commit's: an entry made before the field had it gets it without being read again.
         if let Some(base) = describe::base_model(&repo.tags) {
             model.base_model = Some(base);
+        }
+        // An entry left with no description (its README's paragraph was a blurb) says what it was made from.
+        if model.description.is_empty()
+            && let Some(note) = describe::base_model_note(&repo.tags)
+        {
+            model.description = note;
         }
         return Ok(Outcome::Reused(model));
     }

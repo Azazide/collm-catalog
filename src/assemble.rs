@@ -146,6 +146,9 @@ pub fn build_with(
         };
         match outcome {
             Ok(Outcome::Reused(model)) => {
+                if let Some(note) = describe::base_model_note(&repo.tags) {
+                    notes.insert(key.clone(), note);
+                }
                 stats.reused += 1;
                 taken += usize::from(!is_pinned);
                 models.push(model);
@@ -182,7 +185,7 @@ pub fn build_with(
     // An entry kept after an error was not judged by `process`.
     run::drop_excluded(&mut models, &curated.exclusions(), |_| false, &mut stats, log);
     stats.find_missing_pins(&always, models.iter().map(Entry::name));
-    run::drop_shared_blurbs(&mut models, &notes);
+    run::drop_shared_blurbs(&mut models, &notes, |name| name.to_lowercase());
     models.sort_by_key(|m| m.model_name.to_lowercase());
     Ok((Catalog { format: FORMAT, rules: RULES, models }, stats))
 }
@@ -214,6 +217,12 @@ fn process(
         // The list's tags are this commit's: an entry made before the field had it gets it without being read again.
         if let Some(base) = describe::base_model(&repo.tags) {
             model.base_model = Some(base);
+        }
+        // An entry left with no description (its README's paragraph was a blurb) says what it was made from.
+        if model.description.is_empty()
+            && let Some(note) = describe::base_model_note(&repo.tags)
+        {
+            model.description = note;
         }
         return Ok(Outcome::Reused(model));
     }
