@@ -84,7 +84,12 @@ pub fn reread(made_under: u32, now: u32, changes: &[(u32, Touched)]) -> Reread {
 /// As [`reread`], but an architecture a change names that is neither in `known` (the entries' own, the curated lists') nor
 /// spelt as one of them is taken for a mistake (a typo, a GGUF name written for the MLX file): reading only the entries it
 /// matches would read none, so every entry is read again, and the warning says which name it was.
-pub fn reread_checked(made_under: u32, now: u32, changes: &[(u32, Touched)], known: &[String]) -> (Reread, Vec<String>) {
+pub fn reread_checked(
+    made_under: u32,
+    now: u32,
+    changes: &[(u32, Touched)],
+    known: &[String],
+) -> (Reread, Vec<String>) {
     match reread(made_under, now, changes) {
         Reread::Architectures(names) => {
             let unknown: Vec<&str> =
@@ -134,11 +139,7 @@ pub struct Catalog {
 
 impl Catalog {
     pub fn empty() -> Self {
-        Catalog {
-            format: FORMAT,
-            rules: RULES,
-            models: Vec::new(),
-        }
+        Catalog { format: FORMAT, rules: RULES, models: Vec::new() }
     }
 
     /// What the next run starts from: this catalog's models, less those to be read again: every one
@@ -153,7 +154,8 @@ impl Catalog {
     }
 
     fn carried_under(&self, refresh: bool, now: u32, changes: &[(u32, Touched)]) -> (Catalog, Vec<String>) {
-        let (models, warnings) = carry(&self.models, |m| m.architecture.as_str(), refresh, self.rules, now, changes, &[]);
+        let (models, warnings) =
+            carry(&self.models, |m| m.architecture.as_str(), refresh, self.rules, now, changes, &[]);
         let mut carried = Catalog::empty();
         carried.models = models;
         (carried, warnings)
@@ -227,10 +229,9 @@ impl Health {
 /// compare with is no failure.
 pub fn check_health(previous: Option<Health>, next: Option<Health>, points: f64) -> Result<(), String> {
     let (Some(previous), Some(next)) = (previous, next) else { return Ok(()) };
-    for (what, before, after) in [
-        ("SHA-256 on every file", previous.hashed, next.hashed),
-        ("a licence", previous.licensed, next.licensed),
-    ] {
+    for (what, before, after) in
+        [("SHA-256 on every file", previous.hashed, next.hashed), ("a licence", previous.licensed, next.licensed)]
+    {
         if before - after > points + 1e-9 {
             return Err(format!(
                 "{:.0}% of the new catalog's entries have {what} against {:.0}% of the last one's; \
@@ -335,18 +336,11 @@ impl Model {
             found.push("the commit is not a 40-digit hash".to_string());
             return found;
         }
-        let at = format!(
-            "https://huggingface.co/{}/resolve/{}/",
-            self.model_name, self.sha
-        );
+        let at = format!("https://huggingface.co/{}/resolve/{}/", self.model_name, self.sha);
         if self.quants.is_empty() {
             found.push("no file to download".to_string());
         }
-        for (kind, files) in [
-            ("file", &self.quants),
-            ("draft", &self.drafts),
-            ("projector", &self.mmproj_models),
-        ] {
+        for (kind, files) in [("file", &self.quants), ("draft", &self.drafts), ("projector", &self.mmproj_models)] {
             for file in files {
                 if let Some(problem) = file.problem(&at) {
                     found.push(format!("{kind} {}: {problem}", file.model_id));
@@ -366,11 +360,9 @@ pub fn is_repo_id(text: &str) -> bool {
     let part = |p: &str| {
         !p.is_empty()
             && p.len() <= 96
-            && p.bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+            && p.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
     };
-    text.split_once('/')
-        .is_some_and(|(owner, name)| part(owner) && part(name))
+    text.split_once('/').is_some_and(|(owner, name)| part(owner) && part(name))
 }
 
 /// One downloadable file.
@@ -399,11 +391,7 @@ impl File {
         if self.size == 0 {
             return Some("no size".to_string());
         }
-        if !self
-            .sha256
-            .as_deref()
-            .is_some_and(|h| h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit()))
-        {
+        if !self.sha256.as_deref().is_some_and(|h| h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit())) {
             return Some("no SHA-256".to_string());
         }
         let Some(tail) = self.path.strip_prefix(at) else {
@@ -411,12 +399,10 @@ impl File {
         };
         let plain = !tail.is_empty()
             && !tail.contains("//")
-            && tail.split('/').all(|s| {
-                !s.is_empty() && s != "." && s != ".." && s != "%2e" && s != "%2E" && s != "%2e%2e"
-            })
-            && !tail
-                .chars()
-                .any(|c| c.is_control() || c == '\\' || c == ' ');
+            && tail
+                .split('/')
+                .all(|s| !s.is_empty() && s != "." && s != ".." && s != "%2e" && s != "%2E" && s != "%2e%2e")
+            && !tail.chars().any(|c| c.is_control() || c == '\\' || c == ' ');
         (!plain).then(|| format!("the address {} leaves the commit", self.path))
     }
 }
@@ -424,17 +410,10 @@ impl File {
 /// The file as text: one model per line, so a day's change reads as a diff and the file stays small.
 pub fn render(catalog: &Catalog) -> String {
     let mut out = String::new();
-    out.push_str(&format!(
-        "{{\"format\":{},\"rules\":{},\"models\":[\n",
-        catalog.format, catalog.rules
-    ));
+    out.push_str(&format!("{{\"format\":{},\"rules\":{},\"models\":[\n", catalog.format, catalog.rules));
     for (i, model) in catalog.models.iter().enumerate() {
         out.push_str(&serde_json::to_string(model).expect("a model serializes"));
-        out.push_str(if i + 1 < catalog.models.len() {
-            ",\n"
-        } else {
-            "\n"
-        });
+        out.push_str(if i + 1 < catalog.models.len() { ",\n" } else { "\n" });
     }
     out.push_str("]}\n");
     out

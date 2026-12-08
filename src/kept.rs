@@ -38,7 +38,11 @@ fn civil_from_days(days: i64) -> (i64, i64, i64) {
 /// The day number of `YYYY-MM-DD`, or `None` when it is not a real date.
 pub fn day_number(day: &str) -> Option<i64> {
     let b = day.as_bytes();
-    if b.len() != 10 || b[4] != b'-' || b[7] != b'-' || !day.bytes().enumerate().all(|(i, c)| i == 4 || i == 7 || c.is_ascii_digit()) {
+    if b.len() != 10
+        || b[4] != b'-'
+        || b[7] != b'-'
+        || !day.bytes().enumerate().all(|(i, c)| i == 4 || i == 7 || c.is_ascii_digit())
+    {
         return None;
     }
     let (y, m, d) = (day[0..4].parse::<i64>().ok()?, day[5..7].parse::<i64>().ok()?, day[8..10].parse::<i64>().ok()?);
@@ -86,8 +90,16 @@ mod tests {
 
     #[test]
     fn an_entry_is_kept_for_a_week_of_failures_and_then_dropped() {
-        assert_eq!(keep_after_error(None, "2026-12-05").as_deref(), Some("2026-12-05"), "the first failure starts the count");
-        assert_eq!(keep_after_error(Some("2026-12-01"), "2026-12-05").as_deref(), Some("2026-12-01"), "the day it began is kept");
+        assert_eq!(
+            keep_after_error(None, "2026-12-05").as_deref(),
+            Some("2026-12-05"),
+            "the first failure starts the count"
+        );
+        assert_eq!(
+            keep_after_error(Some("2026-12-01"), "2026-12-05").as_deref(),
+            Some("2026-12-01"),
+            "the day it began is kept"
+        );
         assert_eq!(keep_after_error(Some("2026-11-29"), "2026-12-05").as_deref(), Some("2026-11-29"), "six days");
         assert_eq!(keep_after_error(Some("2026-11-28"), "2026-12-05"), None, "seven days");
         assert_eq!(keep_after_error(Some("2026-01-01"), "2026-12-05"), None);

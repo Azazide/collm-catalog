@@ -132,7 +132,13 @@ mod tests {
 
     #[test]
     fn the_old_layout_is_inkling2_with_loops() {
-        let old = file("inkling2", &[("inkling2.block_count", 4, 48u32.to_le_bytes().to_vec()), ("inkling2.num_loops", 4, 3u32.to_le_bytes().to_vec())]);
+        let old = file(
+            "inkling2",
+            &[
+                ("inkling2.block_count", 4, 48u32.to_le_bytes().to_vec()),
+                ("inkling2.num_loops", 4, 3u32.to_le_bytes().to_vec()),
+            ],
+        );
         let head = read_head(&old).unwrap();
         assert_eq!(head.architecture.as_deref(), Some("inkling2"));
         assert!(is_old_inkling_layout(&head));
@@ -154,7 +160,10 @@ mod tests {
         array.extend(2u64.to_le_bytes());
         array.extend(string("a"));
         array.extend(string("b"));
-        let whole = file("inkling2", &[("tokenizer.ggml.tokens", 9, array), ("inkling2.num_loops", 4, 3u32.to_le_bytes().to_vec())]);
+        let whole = file(
+            "inkling2",
+            &[("tokenizer.ggml.tokens", 9, array), ("inkling2.num_loops", 4, 3u32.to_le_bytes().to_vec())],
+        );
         assert!(is_old_inkling_layout(&read_head(&whole).unwrap()));
         // Cut inside the array: the architecture was read, the later key was not.
         let cut = &whole[..whole.len() - 20];

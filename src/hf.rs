@@ -96,9 +96,9 @@ impl CardData {
     pub fn license(&self) -> Option<String> {
         match self.license.as_ref()? {
             serde_json::Value::String(s) if !s.is_empty() => Some(s.clone()),
-            serde_json::Value::Array(items) => items
-                .iter()
-                .find_map(|v| v.as_str().filter(|s| !s.is_empty()).map(str::to_string)),
+            serde_json::Value::Array(items) => {
+                items.iter().find_map(|v| v.as_str().filter(|s| !s.is_empty()).map(str::to_string))
+            }
             _ => None,
         }
     }
@@ -255,9 +255,7 @@ pub fn encode_path(path: &str) -> String {
     let mut out = String::with_capacity(path.len());
     for byte in path.bytes() {
         match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' | b'/' => {
-                out.push(byte as char)
-            }
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' | b'/' => out.push(byte as char),
             other => out.push_str(&format!("%{other:02X}")),
         }
     }
@@ -284,10 +282,7 @@ impl HttpHf {
             .user_agent(concat!("collm-catalog/", env!("CARGO_PKG_VERSION")))
             .build()
             .into();
-        HttpHf {
-            agent,
-            token: token.filter(|t| !t.trim().is_empty()),
-        }
+        HttpHf { agent, token: token.filter(|t| !t.trim().is_empty()) }
     }
 
     fn get(&self, url: &str, limit: u64) -> Result<Reply, HfError> {
@@ -308,13 +303,8 @@ impl HttpHf {
             match request.call() {
                 Ok(mut response) => {
                     let status = response.status().as_u16();
-                    let header = |name: &str| {
-                        response
-                            .headers()
-                            .get(name)
-                            .and_then(|v| v.to_str().ok())
-                            .map(str::to_string)
-                    };
+                    let header =
+                        |name: &str| response.headers().get(name).and_then(|v| v.to_str().ok()).map(str::to_string);
                     let link = header("link");
                     let limits = header("ratelimit").and_then(|h| parse_ratelimit(&h));
                     let mut body = Vec::new();
@@ -370,12 +360,7 @@ pub fn next_link(header: &str) -> Option<String> {
         if !rel.contains("rel=\"next\"") {
             return None;
         }
-        Some(
-            url.trim()
-                .trim_start_matches('<')
-                .trim_end_matches('>')
-                .to_string(),
-        )
+        Some(url.trim().trim_start_matches('<').trim_end_matches('>').to_string())
     })
 }
 
@@ -386,18 +371,13 @@ fn trusted_api_link(url: &str) -> bool {
 
 impl Hf for HttpHf {
     fn list_page(&self, cursor: Option<&str>) -> Result<ListPage, HfError> {
-        self.page(
-            cursor,
-            &format!("{API}?filter=gguf&sort=downloads&direction=-1&limit={PAGE_SIZE}&{EXPAND}"),
-        )
+        self.page(cursor, &format!("{API}?filter=gguf&sort=downloads&direction=-1&limit={PAGE_SIZE}&{EXPAND}"))
     }
 
     fn mlx_list_page(&self, cursor: Option<&str>) -> Result<ListPage, HfError> {
         self.page(
             cursor,
-            &format!(
-                "{API}?filter=mlx&sort=downloads&direction=-1&limit={PAGE_SIZE}&{EXPAND}&{MLX_EXPAND}"
-            ),
+            &format!("{API}?filter=mlx&sort=downloads&direction=-1&limit={PAGE_SIZE}&{EXPAND}&{MLX_EXPAND}"),
         )
     }
 
@@ -465,16 +445,11 @@ impl Hf for HttpHf {
                 _ => return Ok(entries),
             }
         }
-        Err(HfError(format!(
-            "{id}: the file tree has more than 50 pages"
-        )))
+        Err(HfError(format!("{id}: the file tree has more than 50 pages")))
     }
 
     fn readme(&self, id: &str, rev: &str) -> Result<Option<String>, HfError> {
-        let url = format!(
-            "https://huggingface.co/{}/resolve/{rev}/README.md",
-            encode_path(id)
-        );
+        let url = format!("https://huggingface.co/{}/resolve/{rev}/README.md", encode_path(id));
         let reply = self.get(&url, README_LIMIT)?;
         match reply.status {
             200 => Ok(Some(String::from_utf8_lossy(&reply.body).into_owned())),
@@ -506,11 +481,7 @@ impl HttpHf {
                 Err(_) => skipped += 1,
             }
         }
-        Ok(ListPage {
-            repos,
-            next: reply.link.as_deref().and_then(next_link),
-            skipped,
-        })
+        Ok(ListPage { repos, next: reply.link.as_deref().and_then(next_link), skipped })
     }
 }
 
@@ -530,32 +501,19 @@ mod tests {
     fn a_file_path_is_encoded_by_segment_and_keeps_its_slashes() {
         assert_eq!(encode_path("MTP/mtp-x-Q8_0.gguf"), "MTP/mtp-x-Q8_0.gguf");
         assert_eq!(encode_path("a b/c+d.gguf"), "a%20b/c%2Bd.gguf");
-        assert_eq!(
-            encode_path("модель.gguf"),
-            "%D0%BC%D0%BE%D0%B4%D0%B5%D0%BB%D1%8C.gguf"
-        );
+        assert_eq!(encode_path("модель.gguf"), "%D0%BC%D0%BE%D0%B4%D0%B5%D0%BB%D1%8C.gguf");
     }
 
     #[test]
     fn the_next_page_is_read_from_the_link_header_and_only_huggingface_is_followed() {
         let header = "<https://huggingface.co/api/models?limit=1000&cursor=abc%3D>; rel=\"next\"";
         let next = next_link(header).unwrap();
-        assert_eq!(
-            next,
-            "https://huggingface.co/api/models?limit=1000&cursor=abc%3D"
-        );
+        assert_eq!(next, "https://huggingface.co/api/models?limit=1000&cursor=abc%3D");
         assert!(trusted_api_link(&next));
-        assert!(!trusted_api_link(
-            "https://evil.example/api/models?cursor=1"
-        ));
+        assert!(!trusted_api_link("https://evil.example/api/models?cursor=1"));
         assert!(!trusted_api_link("http://huggingface.co/api/models"));
-        assert!(!trusted_api_link(
-            "https://huggingface.co.evil.example/api/x"
-        ));
-        assert_eq!(
-            next_link("<https://huggingface.co/api/models>; rel=\"prev\""),
-            None
-        );
+        assert!(!trusted_api_link("https://huggingface.co.evil.example/api/x"));
+        assert_eq!(next_link("<https://huggingface.co/api/models>; rel=\"prev\""), None);
     }
 
     #[test]
@@ -594,7 +552,10 @@ mod tests {
         assert_eq!(repo.safetensors.and_then(|s| s.total), Some(30_532_122_624));
         let scan = repo.security_repo_status.unwrap();
         assert!(scan.scans_done);
-        assert_eq!((scan.files_with_issues[0].path.as_str(), scan.files_with_issues[0].level.as_str()), ("m.bin", "unsafe"));
+        assert_eq!(
+            (scan.files_with_issues[0].path.as_str(), scan.files_with_issues[0].level.as_str()),
+            ("m.bin", "unsafe")
+        );
         let bare: Repo = serde_json::from_str(r#"{"id":"a/b"}"#).unwrap();
         assert!(bare.downloads_all_time.is_none() && bare.safetensors.is_none() && bare.security_repo_status.is_none());
     }

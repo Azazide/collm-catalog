@@ -103,8 +103,26 @@ pub fn license_class(id: Option<&str>) -> LicenseClass {
     }
     // Open licences by the start of their identifier; the short ones must be the whole first word (`mit`, not `mitsubishi`).
     const OPEN: &[&str] = &[
-        "apache", "bsd", "cc0", "unlicense", "artistic", "zlib", "wtfpl", "bsl", "afl", "ofl", "pddl", "odc", "cdla", "gpl",
-        "lgpl", "agpl", "cc-by-4.0", "cc-by-3.0", "cc-by-2.0", "cc-by-sa",
+        "apache",
+        "bsd",
+        "cc0",
+        "unlicense",
+        "artistic",
+        "zlib",
+        "wtfpl",
+        "bsl",
+        "afl",
+        "ofl",
+        "pddl",
+        "odc",
+        "cdla",
+        "gpl",
+        "lgpl",
+        "agpl",
+        "cc-by-4.0",
+        "cc-by-3.0",
+        "cc-by-2.0",
+        "cc-by-sa",
     ];
     const OPEN_WORDS: &[&str] = &["mit", "isc", "mpl", "ecl", "osl"];
     let open = id.contains("openrail")
@@ -116,7 +134,9 @@ pub fn license_class(id: Option<&str>) -> LicenseClass {
 /// What the scan says: `Err` for flagged files, `Safe` for a finished scan that found nothing, else `Unknown`.
 pub fn scan_verdict(status: Option<&RepoSecurity>) -> Result<Scan, Flagged> {
     let Some(status) = status else { return Ok(Scan::Unknown) };
-    if let Some(issue) = status.files_with_issues.iter().find(|i| FLAGGED_LEVELS.contains(&i.level.to_ascii_lowercase().as_str())) {
+    if let Some(issue) =
+        status.files_with_issues.iter().find(|i| FLAGGED_LEVELS.contains(&i.level.to_ascii_lowercase().as_str()))
+    {
         return Err(Flagged(format!("{} is flagged {}", issue.path, issue.level)));
     }
     Ok(if status.scans_done && status.files_with_issues.is_empty() { Scan::Safe } else { Scan::Unknown })
@@ -183,10 +203,31 @@ mod tests {
 
     #[test]
     fn licences_are_told_by_what_they_allow() {
-        for id in ["apache-2.0", "mit", "bsd-3-clause", "cc-by-4.0", "cc0-1.0", "openrail++", "creativeml-openrail-m", "unlicense", "mpl-2.0", "isc", "artistic-2.0", "gpl-3.0"] {
+        for id in [
+            "apache-2.0",
+            "mit",
+            "bsd-3-clause",
+            "cc-by-4.0",
+            "cc0-1.0",
+            "openrail++",
+            "creativeml-openrail-m",
+            "unlicense",
+            "mpl-2.0",
+            "isc",
+            "artistic-2.0",
+            "gpl-3.0",
+        ] {
             assert_eq!(license_class(Some(id)), LicenseClass::Open, "{id}");
         }
-        for id in ["cc-by-nc-4.0", "cc-by-nc-sa-4.0", "cc-by-nc-nd-4.0", "qwen-research", "mrl", "apple-amlr", "other-non-commercial"] {
+        for id in [
+            "cc-by-nc-4.0",
+            "cc-by-nc-sa-4.0",
+            "cc-by-nc-nd-4.0",
+            "qwen-research",
+            "mrl",
+            "apple-amlr",
+            "other-non-commercial",
+        ] {
             assert_eq!(license_class(Some(id)), LicenseClass::Noncommercial, "{id}");
         }
         for id in ["gemma", "llama3.1", "llama4", "other", "deepseek", "tongyi-qianwen", "nvidia-open-model-license"] {
@@ -196,7 +237,11 @@ mod tests {
         assert_eq!(license_class(Some("")), LicenseClass::Unknown);
         assert_eq!(license_class(Some("unknown")), LicenseClass::Unknown);
         assert_eq!(license_class(Some("MIT")), LicenseClass::Open, "case does not matter");
-        assert_eq!(license_class(Some("mitsubishi-custom")), LicenseClass::Restricted, "a name that only starts like an open one");
+        assert_eq!(
+            license_class(Some("mitsubishi-custom")),
+            LicenseClass::Restricted,
+            "a name that only starts like an open one"
+        );
         assert_eq!(license_from_tags(&["gguf".into(), "license:mit".into()]), Some("mit"));
         assert_eq!(license_from_tags(&["gguf".into()]), None);
     }
@@ -204,12 +249,17 @@ mod tests {
     #[test]
     fn code_and_pickles_are_found_in_the_tree_the_tags_and_the_configurations() {
         let plain = [file("model.safetensors"), file("config.json"), file("sub/README.md")];
-        assert_eq!(assess(&evidence(&plain, None)).unwrap(), Safety { code: false, pickle: false, scan: Scan::Unknown, license: LicenseClass::Open });
+        assert_eq!(
+            assess(&evidence(&plain, None)).unwrap(),
+            Safety { code: false, pickle: false, scan: Scan::Unknown, license: LicenseClass::Open }
+        );
         let py = [file("modeling_x.py")];
         assert!(assess(&evidence(&py, None)).unwrap().code);
         let nested = [file("code/Util.PY")];
         assert!(assess(&evidence(&nested, None)).unwrap().code, "any folder, any case");
-        for name in ["pytorch_model.bin", "a/b.PT", "x.pth", "x.pkl", "x.pickle", "x.ckpt", "x.joblib", "x.npy", "x.npz"] {
+        for name in
+            ["pytorch_model.bin", "a/b.PT", "x.pth", "x.pkl", "x.pickle", "x.ckpt", "x.joblib", "x.npy", "x.npz"]
+        {
             assert!(assess(&evidence(&[file(name)], None)).unwrap().pickle, "{name}");
         }
         assert!(!assess(&evidence(&[file("model.gguf"), file("tokenizer.model")], None)).unwrap().pickle);
@@ -239,14 +289,23 @@ mod tests {
         let done = |issues: Vec<FileIssue>| RepoSecurity { scans_done: true, files_with_issues: issues };
         assert_eq!(scan_verdict(None), Ok(Scan::Unknown));
         assert_eq!(scan_verdict(Some(&done(vec![]))), Ok(Scan::Safe));
-        assert_eq!(scan_verdict(Some(&RepoSecurity { scans_done: false, files_with_issues: vec![] })), Ok(Scan::Unknown));
-        assert_eq!(scan_verdict(Some(&done(vec![issue("error")]))), Ok(Scan::Unknown), "the scan could not read a file");
+        assert_eq!(
+            scan_verdict(Some(&RepoSecurity { scans_done: false, files_with_issues: vec![] })),
+            Ok(Scan::Unknown)
+        );
+        assert_eq!(
+            scan_verdict(Some(&done(vec![issue("error")]))),
+            Ok(Scan::Unknown),
+            "the scan could not read a file"
+        );
         assert_eq!(scan_verdict(Some(&done(vec![issue("caution")]))), Ok(Scan::Unknown));
         for level in ["unsafe", "Unsafe", "suspicious", "malicious"] {
             assert!(scan_verdict(Some(&done(vec![issue(level)]))).is_err(), "{level}");
         }
         // Flagged even while the scan has not finished.
-        assert!(scan_verdict(Some(&RepoSecurity { scans_done: false, files_with_issues: vec![issue("unsafe")] })).is_err());
+        assert!(
+            scan_verdict(Some(&RepoSecurity { scans_done: false, files_with_issues: vec![issue("unsafe")] })).is_err()
+        );
         let flagged = done(vec![issue("unsafe")]);
         assert!(assess(&evidence(&[], Some(&flagged))).is_err());
     }

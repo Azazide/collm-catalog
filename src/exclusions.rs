@@ -55,10 +55,7 @@ impl Exclusions<'_> {
             Some(Reason::ExcludedCode)
         } else if self.pickle && safety.pickle {
             Some(Reason::ExcludedPickle)
-        } else if self.unverified
-            && safety.scan == Scan::Unknown
-            && safety.license == LicenseClass::Unknown
-        {
+        } else if self.unverified && safety.scan == Scan::Unknown && safety.license == LicenseClass::Unknown {
             Some(Reason::ExcludedUnverified)
         } else {
             None
@@ -72,16 +69,10 @@ impl Exclusions<'_> {
             return Some(Reason::TooFewDownloads);
         }
         let rule = self.inflated_likes?;
-        let (made, now) = (
-            repo.created_at
-                .as_deref()
-                .and_then(|c| kept::day_number(c.get(..10)?)),
-            kept::day_number(today),
-        );
-        let young =
-            matches!((made, now), (Some(made), Some(now)) if now - made < rule.max_age_days);
-        (young && repo.likes >= rule.min_likes && repo.downloads < rule.max_downloads)
-            .then_some(Reason::InflatedLikes)
+        let (made, now) =
+            (repo.created_at.as_deref().and_then(|c| kept::day_number(c.get(..10)?)), kept::day_number(today));
+        let young = matches!((made, now), (Some(made), Some(now)) if now - made < rule.max_age_days);
+        (young && repo.likes >= rule.min_likes && repo.downloads < rule.max_downloads).then_some(Reason::InflatedLikes)
     }
 }
 
@@ -90,8 +81,10 @@ mod tests {
     use super::*;
 
     fn repo(downloads: u64, likes: u64, created: &str) -> Repo {
-        serde_json::from_value(serde_json::json!({"id": "o/n", "downloads": downloads, "likes": likes, "createdAt": created}))
-            .unwrap()
+        serde_json::from_value(
+            serde_json::json!({"id": "o/n", "downloads": downloads, "likes": likes, "createdAt": created}),
+        )
+        .unwrap()
     }
 
     fn rules(min: u64, inflated: Option<InflatedLikes>) -> Exclusions<'static> {
@@ -105,90 +98,41 @@ mod tests {
         }
     }
 
-    const RULE: InflatedLikes = InflatedLikes {
-        min_likes: 15,
-        max_downloads: 2000,
-        max_age_days: 90,
-    };
+    const RULE: InflatedLikes = InflatedLikes { min_likes: 15, max_downloads: 2000, max_age_days: 90 };
 
     #[test]
     fn a_threshold_of_zero_is_off_and_one_leaves_out_what_is_below_it() {
         let r = repo(999, 0, "2020-01-01T00:00:00.000Z");
         assert_eq!(rules(0, None).popularity(&r, "2026-12-08"), None);
-        assert_eq!(
-            rules(1000, None).popularity(&r, "2026-12-08"),
-            Some(Reason::TooFewDownloads)
-        );
-        assert_eq!(
-            rules(1000, None).popularity(&repo(1000, 0, "2020-01-01T00:00:00.000Z"), "2026-12-08"),
-            None
-        );
+        assert_eq!(rules(1000, None).popularity(&r, "2026-12-08"), Some(Reason::TooFewDownloads));
+        assert_eq!(rules(1000, None).popularity(&repo(1000, 0, "2020-01-01T00:00:00.000Z"), "2026-12-08"), None);
     }
 
     #[test]
     fn likes_over_downloads_needs_all_three_signs() {
         let on = rules(0, Some(RULE));
         let today = "2026-12-08";
-        assert_eq!(
-            on.popularity(&repo(1999, 15, "2026-10-01T00:00:00.000Z"), today),
-            Some(Reason::InflatedLikes)
-        );
-        assert_eq!(
-            on.popularity(&repo(2000, 15, "2026-10-01T00:00:00.000Z"), today),
-            None,
-            "enough downloads"
-        );
-        assert_eq!(
-            on.popularity(&repo(1999, 14, "2026-10-01T00:00:00.000Z"), today),
-            None,
-            "few likes"
-        );
-        assert_eq!(
-            on.popularity(&repo(1999, 15, "2026-09-09T00:00:00.000Z"), today),
-            None,
-            "90 days old"
-        );
+        assert_eq!(on.popularity(&repo(1999, 15, "2026-10-01T00:00:00.000Z"), today), Some(Reason::InflatedLikes));
+        assert_eq!(on.popularity(&repo(2000, 15, "2026-10-01T00:00:00.000Z"), today), None, "enough downloads");
+        assert_eq!(on.popularity(&repo(1999, 14, "2026-10-01T00:00:00.000Z"), today), None, "few likes");
+        assert_eq!(on.popularity(&repo(1999, 15, "2026-09-09T00:00:00.000Z"), today), None, "90 days old");
         assert_eq!(
             on.popularity(&repo(1999, 15, "2026-09-10T00:00:00.000Z"), today),
             Some(Reason::InflatedLikes),
             "89 days old"
         );
-        assert_eq!(
-            on.popularity(&repo(1999, 15, "nonsense"), today),
-            None,
-            "no known age, no verdict"
-        );
-        assert_eq!(
-            rules(0, None).popularity(&repo(1, 999, "2026-12-01T00:00:00.000Z"), today),
-            None,
-            "off by default"
-        );
+        assert_eq!(on.popularity(&repo(1999, 15, "nonsense"), today), None, "no known age, no verdict");
+        assert_eq!(rules(0, None).popularity(&repo(1, 999, "2026-12-01T00:00:00.000Z"), today), None, "off by default");
     }
 
     #[test]
     fn the_safety_rules_spare_a_marked_repository_and_a_name_is_matched_in_any_case() {
-        let risky = Safety {
-            code: true,
-            pickle: true,
-            scan: Scan::Unknown,
-            license: LicenseClass::Unknown,
-        };
-        let all = Exclusions {
-            code: true,
-            pickle: true,
-            unverified: true,
-            ..rules(0, None)
-        };
+        let risky = Safety { code: true, pickle: true, scan: Scan::Unknown, license: LicenseClass::Unknown };
+        let all = Exclusions { code: true, pickle: true, unverified: true, ..rules(0, None) };
         assert_eq!(all.safety(&risky, false), Some(Reason::ExcludedCode));
         assert_eq!(all.safety(&risky, true), None);
         let names = ["Owner/Name".to_string()];
-        assert!(
-            Exclusions {
-                repos: &names,
-                ..rules(0, None)
-            }
-            .names("owner/NAME")
-        );
+        assert!(Exclusions { repos: &names, ..rules(0, None) }.names("owner/NAME"));
         assert!(check_repos("x.toml", &["nope".to_string()]).is_err());
     }
 }

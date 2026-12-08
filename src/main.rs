@@ -47,13 +47,7 @@ struct Args {
 }
 
 fn parse_args(args: &[String]) -> Result<Args, String> {
-    let mut parsed = Args {
-        engine: Engine::Gguf,
-        out: PathBuf::new(),
-        curated: None,
-        force: false,
-        refresh: false,
-    };
+    let mut parsed = Args { engine: Engine::Gguf, out: PathBuf::new(), curated: None, force: false, refresh: false };
     let mut it = args.iter();
     while let Some(arg) = it.next() {
         match arg.as_str() {
@@ -65,9 +59,7 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
                 }
             }
             "--out" => parsed.out = PathBuf::from(it.next().ok_or("--out needs a path")?),
-            "--curated" => {
-                parsed.curated = Some(PathBuf::from(it.next().ok_or("--curated needs a path")?))
-            }
+            "--curated" => parsed.curated = Some(PathBuf::from(it.next().ok_or("--curated needs a path")?)),
             "--force" => parsed.force = true,
             "--refresh" => parsed.refresh = true,
             "--help" | "-h" => return Err(String::new()),
@@ -86,8 +78,7 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
 fn read_curated(path: Option<&Path>) -> Result<Curated, String> {
     match path {
         Some(path) => {
-            let text =
-                std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+            let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
             Curated::parse(&text)
         }
         // A missing choices file is a mistake (a checkout that lost it), never a run with no pins and no exclusions.
@@ -140,17 +131,9 @@ fn main() -> ExitCode {
             if !message.is_empty() {
                 eprintln!("error: {message}");
             }
-            eprintln!(
-                "usage: collm-catalog [--engine gguf|mlx] [--out FILE] [--curated FILE] [--force] [--refresh]"
-            );
-            eprintln!(
-                "HF_TOKEN in the environment raises Hugging Face's rate limit; it is optional."
-            );
-            return if message.is_empty() {
-                ExitCode::SUCCESS
-            } else {
-                ExitCode::from(1)
-            };
+            eprintln!("usage: collm-catalog [--engine gguf|mlx] [--out FILE] [--curated FILE] [--force] [--refresh]");
+            eprintln!("HF_TOKEN in the environment raises Hugging Face's rate limit; it is optional.");
+            return if message.is_empty() { ExitCode::SUCCESS } else { ExitCode::from(1) };
         }
     };
     if args.engine == Engine::Mlx {
@@ -188,14 +171,14 @@ fn main() -> ExitCode {
             previous.models.len()
         );
     }
-    let (mut catalog, stats) = match build_with(&hf, &curated, &carried, &previous, &kept::today(), &mut |line| eprintln!("{line}"))
-    {
-        Ok(done) => done,
-        Err(e) => {
-            eprintln!("error: {e}");
-            return ExitCode::from(1);
-        }
-    };
+    let (mut catalog, stats) =
+        match build_with(&hf, &curated, &carried, &previous, &kept::today(), &mut |line| eprintln!("{line}")) {
+            Ok(done) => done,
+            Err(e) => {
+                eprintln!("error: {e}");
+                return ExitCode::from(1);
+            }
+        };
 
     eprintln!(
         "listed {} (unreadable {}), looked into {}: read {}, reused {}, kept after an error {}, expired {}, failed {}",
@@ -240,11 +223,7 @@ fn main() -> ExitCode {
         eprintln!("error: {}: {e}", args.out.display());
         return ExitCode::from(1);
     }
-    eprintln!(
-        "wrote {} models to {}",
-        catalog.models.len(),
-        args.out.display()
-    );
+    eprintln!("wrote {} models to {}", catalog.models.len(), args.out.display());
     ExitCode::SUCCESS
 }
 
@@ -286,13 +265,15 @@ fn run_mlx(args: &Args) -> ExitCode {
         );
     }
     let (mut catalog, stats) =
-        match mlx::build_with(&hf, &curated, &carried, &previous, args.refresh, &kept::today(), &mut |line| eprintln!("{line}")) {
-        Ok(done) => done,
-        Err(e) => {
-            eprintln!("error: {e}");
-            return ExitCode::from(1);
-        }
-    };
+        match mlx::build_with(&hf, &curated, &carried, &previous, args.refresh, &kept::today(), &mut |line| {
+            eprintln!("{line}")
+        }) {
+            Ok(done) => done,
+            Err(e) => {
+                eprintln!("error: {e}");
+                return ExitCode::from(1);
+            }
+        };
     eprintln!(
         "listed {} (unreadable {}), looked into {}: read {}, reused {}, kept after an error {}, expired {}, failed {}; \
          other quantizations carried over for {} families",
@@ -321,7 +302,11 @@ fn run_mlx(args: &Args) -> ExitCode {
         && let Err(why) = check_floor(catalog.models.len(), MIN_MLX_MODELS)
             .and_then(|()| check_shrink(previous.models.len(), catalog.models.len(), KEEP_RATIO))
             .and_then(|()| {
-                if previous.models.len() >= GUARD_FROM { check_health(previous.health(), health, HEALTH_DROP) } else { Ok(()) }
+                if previous.models.len() >= GUARD_FROM {
+                    check_health(previous.health(), health, HEALTH_DROP)
+                } else {
+                    Ok(())
+                }
             })
     {
         eprintln!("refused: {why}");
@@ -352,15 +337,7 @@ mod tests {
         assert_eq!((m.engine, m.out), (Engine::Mlx, PathBuf::from("mlx.json")));
         assert!(parse_args(&args(&["--engine", "onnx"])).is_err());
         assert!(d.curated.is_none() && !d.force && !d.refresh);
-        let all = parse_args(&args(&[
-            "--out",
-            "x.json",
-            "--curated",
-            "c.toml",
-            "--force",
-            "--refresh",
-        ]))
-        .unwrap();
+        let all = parse_args(&args(&["--out", "x.json", "--curated", "c.toml", "--force", "--refresh"])).unwrap();
         assert_eq!(all.out, PathBuf::from("x.json"));
         assert_eq!(all.curated, Some(PathBuf::from("c.toml")));
         assert!(all.force && all.refresh);
@@ -369,15 +346,7 @@ mod tests {
     #[test]
     fn a_missing_value_an_unknown_flag_and_help_are_errors_that_say_so() {
         assert!(parse_args(&args(&["--out"])).unwrap_err().contains("--out"));
-        assert!(
-            parse_args(&args(&["--bogus"]))
-                .unwrap_err()
-                .contains("--bogus")
-        );
-        assert_eq!(
-            parse_args(&args(&["--help"])).unwrap_err(),
-            "",
-            "help is not a failure"
-        );
+        assert!(parse_args(&args(&["--bogus"])).unwrap_err().contains("--bogus"));
+        assert_eq!(parse_args(&args(&["--help"])).unwrap_err(), "", "help is not a failure");
     }
 }

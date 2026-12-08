@@ -97,16 +97,8 @@ pub fn build_with(
     today: &str,
     log: &mut dyn FnMut(String),
 ) -> Result<(Catalog, Stats), HfError> {
-    let before: HashMap<String, &Model> = previous
-        .models
-        .iter()
-        .map(|m| (m.repo_id().to_lowercase(), m))
-        .collect();
-    let last: HashMap<String, &Model> = fallback
-        .models
-        .iter()
-        .map(|m| (m.repo_id().to_lowercase(), m))
-        .collect();
+    let before: HashMap<String, &Model> = previous.models.iter().map(|m| (m.repo_id().to_lowercase(), m)).collect();
+    let last: HashMap<String, &Model> = fallback.models.iter().map(|m| (m.repo_id().to_lowercase(), m)).collect();
     let mut stats = Stats::default();
     let mut seen: HashSet<String> = HashSet::new();
     let mut models: Vec<Model> = Vec::new();
@@ -194,11 +186,7 @@ pub fn build_with(
                     notes.insert(key.clone(), note);
                 }
                 taken += usize::from(!is_pinned);
-                let place = if is_pinned {
-                    "pinned".to_string()
-                } else {
-                    format!("{taken}/{}", curated.max_models)
-                };
+                let place = if is_pinned { "pinned".to_string() } else { format!("{taken}/{}", curated.max_models) };
                 log(format!(
                     "[{place}] read {}: {} files, {} projectors",
                     repo.id,
@@ -237,14 +225,7 @@ pub fn build_with(
     });
     drop_shared_blurbs(&mut models, &notes);
     models.sort_by_key(|m| m.model_name.to_lowercase());
-    Ok((
-        Catalog {
-            format: FORMAT,
-            rules: RULES,
-            models,
-        },
-        stats,
-    ))
+    Ok((Catalog { format: FORMAT, rules: RULES, models }, stats))
 }
 
 fn note_rejected(stats: &mut Stats, log: &mut dyn FnMut(String), id: &str, reason: Reason) {
@@ -288,22 +269,12 @@ fn process(
     // The list usually carries the GGUF metadata; a repository fetched on its own (a pinned one)
     // always does. Where the list lacks the chat template the repository is asked for it.
     let listed = repo.gguf.clone().unwrap_or_default();
-    let listed_projector = listed
-        .architecture
-        .as_deref()
-        .is_some_and(select::is_projector_architecture);
-    let detail = if listed.chat_template.is_some() || listed_projector {
-        repo.clone()
-    } else {
-        hf.repo(&repo.id)?
-    };
+    let listed_projector = listed.architecture.as_deref().is_some_and(select::is_projector_architecture);
+    let detail = if listed.chat_template.is_some() || listed_projector { repo.clone() } else { hf.repo(&repo.id)? };
     let gguf = detail.gguf.clone().unwrap_or_default();
     // Hugging Face read a vision projector, not the weights: the metadata is not the model's, so
     // nothing is taken from it, and only the pipeline label can say that this is a chat model.
-    let projector = gguf
-        .architecture
-        .as_deref()
-        .is_some_and(select::is_projector_architecture);
+    let projector = gguf.architecture.as_deref().is_some_and(select::is_projector_architecture);
     let (template, architecture, context_length) = if projector {
         if detail.pipeline_tag.is_none() {
             return Ok(Outcome::Rejected(Reason::NoChatTemplate));
@@ -345,11 +316,7 @@ fn process(
         found.quants = kept;
     }
     if found.quants.is_empty() {
-        let reason = if found.drafts.is_empty() {
-            Reason::NoWholeFile
-        } else {
-            Reason::OnlyDrafts
-        };
+        let reason = if found.drafts.is_empty() { Reason::NoWholeFile } else { Reason::OnlyDrafts };
         return Ok(Outcome::Rejected(reason));
     }
     let readme = hf.readme(&detail.id, &rev)?;
@@ -379,15 +346,10 @@ fn process(
     // A projector's summary counts the projector's parameters, not the model's.
     let params = if projector { None } else { safety::params(gguf.total) };
     let note = describe::base_model_note(&detail.tags);
-    let description = Some(
-        readme
-            .as_deref()
-            .map(describe::description)
-            .unwrap_or_default(),
-    )
-    .filter(|text| !text.is_empty())
-    .or_else(|| note.clone())
-    .unwrap_or_default();
+    let description = Some(readme.as_deref().map(describe::description).unwrap_or_default())
+        .filter(|text| !text.is_empty())
+        .or_else(|| note.clone())
+        .unwrap_or_default();
     // The architecture GGUF metadata named, when it was the model's (a projector's says nothing of it): a mixture of experts by
     // it, else by the name (`classify::capabilities`).
     let experts = (!architecture.is_empty() && classify::architecture_is_moe(&architecture)).then_some(true);
@@ -401,11 +363,8 @@ fn process(
         maker_says_agent: tools != Some(false) && claims.says_agent(hf, &detail.tags),
         experts,
     });
-    let active_params = capabilities
-        .iter()
-        .any(|c| c == classify::MOE)
-        .then(|| safety::active_params(&detail.id, params))
-        .flatten();
+    let active_params =
+        capabilities.iter().any(|c| c == classify::MOE).then(|| safety::active_params(&detail.id, params)).flatten();
     Ok(Outcome::Fetched {
         model: Model {
             model_name: detail.id.clone(),
@@ -418,22 +377,13 @@ fn process(
             likes: detail.likes,
             created_at: detail.created_at.clone(),
             updated_at: detail.last_modified.clone(),
-            license: detail
-                .card_data
-                .as_ref()
-                .and_then(|c| c.license())
-                .and_then(|l| describe::label(&l)),
+            license: detail.card_data.as_ref().and_then(|c| c.license()).and_then(|l| describe::label(&l)),
             pipeline_tag: detail.pipeline_tag.as_deref().and_then(describe::label),
             architecture,
             context_length,
             capabilities,
             readme: readme
-                .map(|_| {
-                    format!(
-                        "https://huggingface.co/{}/resolve/{rev}/README.md",
-                        detail.id
-                    )
-                })
+                .map(|_| format!("https://huggingface.co/{}/resolve/{rev}/README.md", detail.id))
                 .unwrap_or_default(),
             quants: found.quants,
             drafts: found.drafts,
@@ -457,10 +407,7 @@ fn drop_shared_blurbs(models: &mut [Model], notes: &HashMap<String, String>) {
     }
     for model in models.iter_mut().filter(|m| counted(m)) {
         if count[&model.description] >= SHARED_BLURB {
-            model.description = notes
-                .get(&model.repo_id().to_lowercase())
-                .cloned()
-                .unwrap_or_default();
+            model.description = notes.get(&model.repo_id().to_lowercase()).cloned().unwrap_or_default();
         }
     }
 }

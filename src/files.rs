@@ -40,11 +40,7 @@ const NOT_WEIGHTS_WORDS: [&str; 6] = ["imatrix", "lora", "vocab", "tokenizer", "
 
 /// The words of a file name, lower case: `Qwen3-Coder-MTP-Q4_K_M` is qwen3, coder, mtp, q4, k, m.
 fn words(name: &str) -> Vec<String> {
-    name.to_lowercase()
-        .split(['-', '_', '.'])
-        .filter(|w| !w.is_empty())
-        .map(str::to_string)
-        .collect()
+    name.to_lowercase().split(['-', '_', '.']).filter(|w| !w.is_empty()).map(str::to_string).collect()
 }
 
 /// Whether a file of a repository is something that is not weights to run: see [`MIN_MODEL_BYTES`]
@@ -54,11 +50,7 @@ fn is_not_a_model(path: &str, size: u64, largest: u64) -> bool {
         return true;
     }
     let sliver = size.saturating_mul(DRAFT_SIZE_RATIO) < largest;
-    sliver
-        && path
-            .to_lowercase()
-            .split(['-', '_', '.', '/'])
-            .any(|word| NOT_WEIGHTS_WORDS.contains(&word))
+    sliver && path.to_lowercase().split(['-', '_', '.', '/']).any(|word| NOT_WEIGHTS_WORDS.contains(&word))
 }
 
 /// A name by its words only, so `Model-Q8_0` and `model.q8-0` are one name.
@@ -90,21 +82,13 @@ fn is_draft(path: &str, size: u64, largest: u64, sizes: &HashMap<String, u64>) -
     };
     let parts = words(base);
     DRAFT_KINDS.iter().any(|kind| {
-        let named_by_folder = folder.is_some_and(|f| {
-            f.split('/')
-                .next()
-                .is_some_and(|d| d.eq_ignore_ascii_case(kind))
-        });
+        let named_by_folder = folder.is_some_and(|f| f.split('/').next().is_some_and(|d| d.eq_ignore_ascii_case(kind)));
         let at = parts.iter().position(|w| w == kind);
         if !named_by_folder && at.is_none() {
             return false;
         }
-        let without: Vec<&str> = parts
-            .iter()
-            .enumerate()
-            .filter(|(i, _)| Some(*i) != at)
-            .map(|(_, w)| w.as_str())
-            .collect();
+        let without: Vec<&str> =
+            parts.iter().enumerate().filter(|(i, _)| Some(*i) != at).map(|(_, w)| w.as_str()).collect();
         // Without the kind in its own name a file has no mate: its name without the kind is its name.
         let mate = at.and_then(|_| sizes.get(&without.join("-")).copied());
         if named_by_folder || at == Some(0) {
@@ -141,9 +125,7 @@ fn is_plain_path(path: &str) -> bool {
     !path.is_empty()
         && !path.contains('\\')
         && !path.chars().any(char::is_control)
-        && path
-            .split('/')
-            .all(|segment| !segment.is_empty() && segment != "." && segment != "..")
+        && path.split('/').all(|segment| !segment.is_empty() && segment != "." && segment != "..")
 }
 
 pub fn classify(repo: &str, rev: &str, tree: &[TreeEntry]) -> Files {
@@ -154,20 +136,11 @@ pub fn classify(repo: &str, rev: &str, tree: &[TreeEntry]) -> Files {
     // the repository's largest whole file.
     let mut overall = 0u64;
     for entry in tree {
-        if entry.kind != "file"
-            || !entry.path.to_ascii_lowercase().ends_with(".gguf")
-            || !is_plain_path(&entry.path)
-        {
+        if entry.kind != "file" || !entry.path.to_ascii_lowercase().ends_with(".gguf") || !is_plain_path(&entry.path) {
             continue;
         }
         let name = entry.path.rsplit('/').next().unwrap_or(&entry.path);
-        let size = entry
-            .lfs
-            .as_ref()
-            .map(|l| l.size)
-            .filter(|s| *s > 0)
-            .or(entry.size)
-            .unwrap_or(0);
+        let size = entry.lfs.as_ref().map(|l| l.size).filter(|s| *s > 0).or(entry.size).unwrap_or(0);
         if size == 0 {
             continue;
         }
@@ -179,20 +152,12 @@ pub fn classify(repo: &str, rev: &str, tree: &[TreeEntry]) -> Files {
             continue;
         }
         // A file with no hash from Hugging Face's LFS cannot be checked once downloaded: not offered.
-        let Some(sha256) = entry
-            .lfs
-            .as_ref()
-            .map(|l| l.oid.to_ascii_lowercase())
-            .filter(|oid| is_sha256(oid))
-        else {
+        let Some(sha256) = entry.lfs.as_ref().map(|l| l.oid.to_ascii_lowercase()).filter(|oid| is_sha256(oid)) else {
             continue;
         };
         let file = File {
             model_id: entry.path[..entry.path.len() - ".gguf".len()].to_string(),
-            path: format!(
-                "https://huggingface.co/{repo}/resolve/{rev}/{}",
-                encode_path(&entry.path)
-            ),
+            path: format!("https://huggingface.co/{repo}/resolve/{rev}/{}", encode_path(&entry.path)),
             size,
             sha256: Some(sha256),
         };
@@ -205,32 +170,16 @@ pub fn classify(repo: &str, rev: &str, tree: &[TreeEntry]) -> Files {
 
     whole.retain(|f| !is_not_a_model(&f.model_id, f.size, overall));
     let largest = whole.iter().map(|f| f.size).max().unwrap_or(0);
-    let sizes: HashMap<String, u64> = whole
-        .iter()
-        .map(|f| {
-            (
-                normal(f.model_id.rsplit('/').next().unwrap_or(&f.model_id)),
-                f.size,
-            )
-        })
-        .collect();
-    let (mut drafts, mut quants): (Vec<File>, Vec<File>) = whole
-        .into_iter()
-        .partition(|f| is_draft(&f.model_id, f.size, largest, &sizes));
+    let sizes: HashMap<String, u64> =
+        whole.iter().map(|f| (normal(f.model_id.rsplit('/').next().unwrap_or(&f.model_id)), f.size)).collect();
+    let (mut drafts, mut quants): (Vec<File>, Vec<File>) =
+        whole.into_iter().partition(|f| is_draft(&f.model_id, f.size, largest, &sizes));
 
-    let by_size = |a: &File, b: &File| {
-        a.size
-            .cmp(&b.size)
-            .then_with(|| a.model_id.cmp(&b.model_id))
-    };
+    let by_size = |a: &File, b: &File| a.size.cmp(&b.size).then_with(|| a.model_id.cmp(&b.model_id));
     quants.sort_by(by_size);
     drafts.sort_by(by_size);
     mmproj.sort_by(|a, b| a.model_id.cmp(&b.model_id));
-    Files {
-        quants,
-        drafts,
-        mmproj,
-    }
+    Files { quants, drafts, mmproj }
 }
 
 #[cfg(test)]
@@ -239,10 +188,7 @@ mod tests {
     use crate::hf::Lfs;
 
     fn fixture(name: &str) -> Vec<TreeEntry> {
-        let path = format!(
-            "{}/tests/fixtures/{name}/tree.json",
-            env!("CARGO_MANIFEST_DIR")
-        );
+        let path = format!("{}/tests/fixtures/{name}/tree.json", env!("CARGO_MANIFEST_DIR"));
         serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
     }
 
@@ -251,10 +197,7 @@ mod tests {
             kind: "file".into(),
             path: path.into(),
             size: Some(size),
-            lfs: oid.map(|o| Lfs {
-                oid: o.into(),
-                size,
-            }),
+            lfs: oid.map(|o| Lfs { oid: o.into(), size }),
         }
     }
 
@@ -263,11 +206,7 @@ mod tests {
     #[test]
     fn a_repository_with_vision_and_draft_files_gives_whole_weights_projectors_and_drafts() {
         let files = classify("unsloth/gemma-4-12b-it-GGUF", "fc034cf", &fixture("gemma"));
-        assert_eq!(
-            files.quants.len(),
-            21,
-            "28 gguf files: 3 projectors, 4 drafts"
-        );
+        assert_eq!(files.quants.len(), 21, "28 gguf files: 3 projectors, 4 drafts");
         assert_eq!(files.mmproj.len(), 3);
         let drafts: Vec<_> = files.drafts.iter().map(|d| d.model_id.as_str()).collect();
         assert_eq!(drafts.len(), 4);
@@ -279,38 +218,18 @@ mod tests {
         ] {
             assert!(drafts.contains(&draft), "{draft} is a draft");
         }
-        assert!(
-            files
-                .quants
-                .iter()
-                .all(|q| !q.model_id.to_lowercase().contains("mtp"))
-        );
-        assert!(
-            files
-                .mmproj
-                .iter()
-                .all(|m| m.model_id.starts_with("mmproj-"))
-        );
-        assert!(
-            files.quants.windows(2).all(|w| w[0].size <= w[1].size),
-            "smallest first"
-        );
+        assert!(files.quants.iter().all(|q| !q.model_id.to_lowercase().contains("mtp")));
+        assert!(files.mmproj.iter().all(|m| m.model_id.starts_with("mmproj-")));
+        assert!(files.quants.windows(2).all(|w| w[0].size <= w[1].size), "smallest first");
         assert!(files.drafts.windows(2).all(|w| w[0].size <= w[1].size));
     }
 
     #[test]
     fn the_hash_is_the_lfs_sha256_and_never_the_git_object_id() {
         let tree = fixture("gemma");
-        let entry = tree
-            .iter()
-            .find(|e| e.path == "gemma-4-12b-it-Q4_K_M.gguf")
-            .unwrap();
+        let entry = tree.iter().find(|e| e.path == "gemma-4-12b-it-Q4_K_M.gguf").unwrap();
         let files = classify("unsloth/gemma-4-12b-it-GGUF", "fc034cf", &tree);
-        let q = files
-            .quants
-            .iter()
-            .find(|q| q.model_id == "gemma-4-12b-it-Q4_K_M")
-            .unwrap();
+        let q = files.quants.iter().find(|q| q.model_id == "gemma-4-12b-it-Q4_K_M").unwrap();
         let sha = q.sha256.as_deref().expect("an LFS file has a hash");
         assert_eq!(sha.len(), 64);
         assert!(sha.starts_with("0a270ec9fe"), "{sha}");
@@ -323,9 +242,7 @@ mod tests {
         let files = classify("unsloth/gemma-4-12b-it-GGUF", "fc034cf", &fixture("gemma"));
         for f in files.quants.iter().chain(&files.mmproj) {
             assert!(
-                f.path.starts_with(
-                    "https://huggingface.co/unsloth/gemma-4-12b-it-GGUF/resolve/fc034cf/"
-                ),
+                f.path.starts_with("https://huggingface.co/unsloth/gemma-4-12b-it-GGUF/resolve/fc034cf/"),
                 "{}",
                 f.path
             );
@@ -336,17 +253,11 @@ mod tests {
     #[test]
     fn a_weights_file_cut_into_parts_is_skipped_and_its_projectors_stay() {
         let glm = classify("unsloth/GLM-5.3-Flash-GGUF", "a38483c", &fixture("glm"));
-        assert!(
-            glm.quants.is_empty(),
-            "68 of 70 gguf files are parts, 2 are projectors"
-        );
+        assert!(glm.quants.is_empty(), "68 of 70 gguf files are parts, 2 are projectors");
         assert_eq!(glm.mmproj.len(), 2);
         let qwen = classify("unsloth/Qwen3.8-27B-GGUF", "4ca7207", &fixture("qwen"));
         assert!(!qwen.quants.is_empty());
-        assert!(
-            qwen.quants.iter().all(|q| !q.model_id.contains("-of-")),
-            "no part is offered"
-        );
+        assert!(qwen.quants.iter().all(|q| !q.model_id.contains("-of-")), "no part is offered");
         // A gated repository's tree comes with every hash scrubbed to asterisks (no such repository
         // is read: the list leaves it out); here the hashes are put back so the files count.
         let mut gated = fixture("gated");
@@ -355,16 +266,8 @@ mod tests {
                 lfs.oid = OID.to_string();
             }
         }
-        let mixed = classify(
-            "orcarouter/Qwen3.8-Flash-Next-Uncensored-GGUF",
-            "98eb335",
-            &gated,
-        );
-        assert_eq!(
-            mixed.quants.len(),
-            1,
-            "53 gguf: 51 parts, 1 projector, 1 whole file"
-        );
+        let mixed = classify("orcarouter/Qwen3.8-Flash-Next-Uncensored-GGUF", "98eb335", &gated);
+        assert_eq!(mixed.quants.len(), 1, "53 gguf: 51 parts, 1 projector, 1 whole file");
     }
 
     #[test]
@@ -380,12 +283,7 @@ mod tests {
     #[test]
     fn folders_other_files_and_files_without_a_size_are_not_offered() {
         let tree = vec![
-            TreeEntry {
-                kind: "directory".into(),
-                path: "Q4.gguf".into(),
-                size: None,
-                lfs: None,
-            },
+            TreeEntry { kind: "directory".into(), path: "Q4.gguf".into(), size: None, lfs: None },
             file("README.md", 10, None),
             file("empty.gguf", 0, None),
             file("Weights.GGUF", 5 * GB, Some(OID)),
@@ -394,11 +292,7 @@ mod tests {
         ];
         let files = classify("a/b", "r", &tree);
         let ids: Vec<_> = files.quants.iter().map(|q| q.model_id.as_str()).collect();
-        assert_eq!(
-            ids,
-            ["plain-Q4", "Weights"],
-            "the extension is read in any case, smallest first"
-        );
+        assert_eq!(ids, ["plain-Q4", "Weights"], "the extension is read in any case, smallest first");
     }
 
     #[test]
@@ -419,20 +313,14 @@ mod tests {
     #[test]
     fn an_awkward_file_name_is_encoded_in_the_address() {
         let files = classify("a/b", "r", &[file("dir one/m+x.gguf", GB, Some(OID))]);
-        assert_eq!(
-            files.quants[0].path,
-            "https://huggingface.co/a/b/resolve/r/dir%20one/m%2Bx.gguf"
-        );
+        assert_eq!(files.quants[0].path, "https://huggingface.co/a/b/resolve/r/dir%20one/m%2Bx.gguf");
         assert_eq!(files.quants[0].model_id, "dir one/m+x");
     }
 
     const GB: u64 = 1_000_000_000;
 
     fn tree_of(files: &[(&str, u64)]) -> Vec<TreeEntry> {
-        files
-            .iter()
-            .map(|(path, size)| file(&format!("{path}.gguf"), *size, Some(OID)))
-            .collect()
+        files.iter().map(|(path, size)| file(&format!("{path}.gguf"), *size, Some(OID))).collect()
     }
 
     fn split(files: &[(&str, u64)]) -> (Vec<String>, Vec<String>) {
@@ -446,10 +334,7 @@ mod tests {
 
     #[test]
     fn the_words_of_a_name_are_cut_at_dashes_underscores_and_dots() {
-        assert_eq!(
-            words("Qwen3-Coder-MTP-Q4_K_M"),
-            ["qwen3", "coder", "mtp", "q4", "k", "m"]
-        );
+        assert_eq!(words("Qwen3-Coder-MTP-Q4_K_M"), ["qwen3", "coder", "mtp", "q4", "k", "m"]);
         assert_eq!(normal("Model.Q8_0"), normal("model-q8-0"));
     }
 
@@ -513,11 +398,7 @@ mod tests {
 
     #[test]
     fn a_sliver_of_the_largest_file_with_the_kind_in_its_name_is_a_draft_though_nothing_pairs() {
-        let (quants, drafts) = split(&[
-            ("Big-Q4_K_M", 20 * GB),
-            ("Big-Q8_0", 36 * GB),
-            ("Name-DFlash-Q4_K", GB / 5),
-        ]);
+        let (quants, drafts) = split(&[("Big-Q4_K_M", 20 * GB), ("Big-Q8_0", 36 * GB), ("Name-DFlash-Q4_K", GB / 5)]);
         assert_eq!(quants, ["Big-Q4_K_M", "Big-Q8_0"]);
         assert_eq!(drafts, ["Name-DFlash-Q4_K"]);
         // The same name at a model's size, and as the largest, is a model.
@@ -539,11 +420,7 @@ mod tests {
 
     #[test]
     fn a_repository_whose_only_whole_files_are_drafts_has_no_model_in_it() {
-        let found = classify(
-            "o/r",
-            "rev",
-            &tree_of(&[("mtp-q2_0", GB), ("dspark-Model-Q8_0", GB)]),
-        );
+        let found = classify("o/r", "rev", &tree_of(&[("mtp-q2_0", GB), ("dspark-Model-Q8_0", GB)]));
         assert!(found.quants.is_empty());
         assert_eq!(found.drafts.len(), 2);
     }
@@ -554,21 +431,12 @@ mod tests {
     fn a_file_under_fifty_megabytes_is_no_model_even_when_it_is_all_there_is() {
         let (quants, drafts) = split(&[("Vocab-only", 9 * MB)]);
         assert!(quants.is_empty() && drafts.is_empty());
-        let (quants, _) = split(&[
-            ("Tiny-Q4", 49_999_999),
-            ("Edge-Q4", 50_000_000),
-            ("Real-Q4", 4 * GB),
-        ]);
-        assert_eq!(
-            quants,
-            ["Edge-Q4", "Real-Q4"],
-            "50 MB is the least a model weighs"
-        );
+        let (quants, _) = split(&[("Tiny-Q4", 49_999_999), ("Edge-Q4", 50_000_000), ("Real-Q4", 4 * GB)]);
+        assert_eq!(quants, ["Edge-Q4", "Real-Q4"], "50 MB is the least a model weighs");
     }
 
     #[test]
-    fn importance_data_adapters_vocabularies_and_speech_parts_are_no_models_when_they_are_slivers()
-    {
+    fn importance_data_adapters_vocabularies_and_speech_parts_are_no_models_when_they_are_slivers() {
         let (quants, drafts) = split(&[
             ("Model-Q4_K_M", 20 * GB),
             ("Model-BF16", 40 * GB),
@@ -607,8 +475,7 @@ mod tests {
     // Found on the real catalog: JetBrains/Mellum2.1-12B-A2.5B-Thinking-GGUF files whole models in a folder
     // `mtp/` as `…-MTP-<quant>`, each 1.03 to 1.04 times its mate; its one draft is `mtp-…-BF16`.
     #[test]
-    fn a_whole_model_filed_in_a_folder_of_the_kind_is_a_model_and_the_real_draft_beside_it_stays_one()
-     {
+    fn a_whole_model_filed_in_a_folder_of_the_kind_is_a_model_and_the_real_draft_beside_it_stays_one() {
         let (quants, drafts) = split(&[
             ("Mellum-Q4_K_M", 7_900_000_000),
             ("Mellum-Q8_0", 13_000_000_000),
@@ -625,11 +492,8 @@ mod tests {
 
     #[test]
     fn a_draft_in_a_folder_of_its_kind_named_for_its_mate_is_a_draft_while_a_sliver_of_it() {
-        let (quants, drafts) = split(&[
-            ("Model-Q8_0", 8 * GB),
-            ("MTP/mtp-Model-Q8_0", 900_000_000),
-            ("MTP/Model-MTP-Q8_0", 3 * GB),
-        ]);
+        let (quants, drafts) =
+            split(&[("Model-Q8_0", 8 * GB), ("MTP/mtp-Model-Q8_0", 900_000_000), ("MTP/Model-MTP-Q8_0", 3 * GB)]);
         assert_eq!(quants, ["Model-Q8_0"]);
         assert_eq!(drafts, ["MTP/Model-MTP-Q8_0", "MTP/mtp-Model-Q8_0"]);
     }
@@ -645,29 +509,14 @@ mod tests {
         ]);
         assert!(quants.is_empty(), "{quants:?}");
         // The same file beside a whole model is no model either, and a model that only carries the word is.
-        let (quants, _) = split(&[
-            ("imatrix", 580_000_000),
-            ("Model-Q4_K_M", 12 * GB),
-            ("Model-imatrix-Q8", 11 * GB),
-        ]);
+        let (quants, _) = split(&[("imatrix", 580_000_000), ("Model-Q4_K_M", 12 * GB), ("Model-imatrix-Q8", 11 * GB)]);
         assert_eq!(quants, ["Model-Q4_K_M", "Model-imatrix-Q8"]);
     }
 
     #[test]
     fn a_path_that_leaves_the_commit_is_not_offered() {
-        let bad = [
-            "../../../other/repo/resolve/main/evil",
-            "a/../b",
-            "./a",
-            "a//b",
-            "/abs",
-            "a\\b",
-            "a\u{7}b",
-        ];
-        let mut tree: Vec<TreeEntry> = bad
-            .iter()
-            .map(|p| file(&format!("{p}.gguf"), 2 * GB, Some(OID)))
-            .collect();
+        let bad = ["../../../other/repo/resolve/main/evil", "a/../b", "./a", "a//b", "/abs", "a\\b", "a\u{7}b"];
+        let mut tree: Vec<TreeEntry> = bad.iter().map(|p| file(&format!("{p}.gguf"), 2 * GB, Some(OID))).collect();
         tree.push(file("fine/Model-Q4.gguf", 2 * GB, Some(OID)));
         let found = classify("o/r", "rev", &tree);
         let ids: Vec<_> = found.quants.iter().map(|f| f.model_id.as_str()).collect();

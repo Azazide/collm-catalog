@@ -19,10 +19,10 @@
 
 use crate::classify::{self, Signals};
 use crate::describe;
+use crate::exclusions::{Exclusions, InflatedLikes, check_repos};
 use crate::hf::{Hf, HfError, Repo, TreeEntry, encode_path};
 use crate::kept;
 use crate::model::{Health, carry, is_repo_id};
-use crate::exclusions::{Exclusions, InflatedLikes, check_repos};
 use crate::safety::{self, Evidence, Safety};
 use crate::select::{Reason, split_id};
 use serde::{Deserialize, Serialize};
@@ -41,12 +41,11 @@ pub const ENGINE: &str = "mlx";
 pub const RULES: u32 = 13;
 
 /// What each version of [`RULES`] changed (`model::Touched`).
-pub const RULE_CHANGES: &[(u32, crate::model::Touched)] =
-    &[
-        (11, crate::model::Touched::Architectures(&["inkling2", "inkling2_loop"])),
-        (12, crate::model::Touched::Architectures(&["qwen4_moe", "qwen4_moe_text"])),
-        (13, crate::model::Touched::Architectures(&[])),
-    ];
+pub const RULE_CHANGES: &[(u32, crate::model::Touched)] = &[
+    (11, crate::model::Touched::Architectures(&["inkling2", "inkling2_loop"])),
+    (12, crate::model::Touched::Architectures(&["qwen4_moe", "qwen4_moe_text"])),
+    (13, crate::model::Touched::Architectures(&[])),
+];
 
 /// Whether the weights are named in a layout the engine's port of the architecture cannot load. Inkling 2 loads from mlx-lm
 /// conversions and from Thinking Machines' own repositories (mlx-swift-lm's `Inkling2Checkpoint`); an mlx-vlm conversion keeps the
@@ -227,7 +226,11 @@ impl CollmMark {
 
 impl MarkEntry {
     pub fn mark(&self) -> CollmMark {
-        CollmMark { level: self.level.clone(), checked: self.checked.clone(), note: self.note.as_ref().map(|n| n.trim().to_string()) }
+        CollmMark {
+            level: self.level.clone(),
+            checked: self.checked.clone(),
+            note: self.note.as_ref().map(|n| n.trim().to_string()),
+        }
     }
 }
 
@@ -489,7 +492,8 @@ impl MlxCatalog {
         changes: &[(u32, crate::model::Touched)],
         known: &[String],
     ) -> (MlxCatalog, Vec<String>) {
-        let (models, warnings) = carry(&self.models, |m| m.architecture.as_str(), refresh, self.rules, now, changes, known);
+        let (models, warnings) =
+            carry(&self.models, |m| m.architecture.as_str(), refresh, self.rules, now, changes, known);
         let mut carried = MlxCatalog::empty();
         carried.models = models;
         (carried, warnings)
@@ -504,7 +508,10 @@ impl MlxCatalog {
     pub fn try_from_text(text: &str) -> Result<MlxCatalog, String> {
         match serde_json::from_str::<MlxCatalog>(text) {
             Ok(catalog) if catalog.format == FORMAT && catalog.engine == ENGINE => Ok(catalog),
-            Ok(catalog) => Err(format!("format {} of engine `{}` is not the MLX catalog this program writes", catalog.format, catalog.engine)),
+            Ok(catalog) => Err(format!(
+                "format {} of engine `{}` is not the MLX catalog this program writes",
+                catalog.format, catalog.engine
+            )),
             Err(e) => Err(e.to_string()),
         }
     }
@@ -688,7 +695,9 @@ fn process_batch<'a>(
             jobs.into_iter().map(|(repo, old)| scope.spawn(move || process(hf, curated, claims, repo, old))).collect();
         handles
             .into_iter()
-            .map(|h| h.join().unwrap_or_else(|_| Err(HfError("reading the repository failed (a reader panicked)".into()))))
+            .map(|h| {
+                h.join().unwrap_or_else(|_| Err(HfError("reading the repository failed (a reader panicked)".into())))
+            })
             .collect()
     })
 }
@@ -788,10 +797,8 @@ pub fn build_with(
     today: &str,
     log: &mut dyn FnMut(String),
 ) -> Result<(MlxCatalog, Stats), HfError> {
-    let before: HashMap<String, &MlxModel> =
-        previous.models.iter().map(|m| (m.model_name.to_lowercase(), m)).collect();
-    let last: HashMap<String, &MlxModel> =
-        fallback.models.iter().map(|m| (m.model_name.to_lowercase(), m)).collect();
+    let before: HashMap<String, &MlxModel> = previous.models.iter().map(|m| (m.model_name.to_lowercase(), m)).collect();
+    let last: HashMap<String, &MlxModel> = fallback.models.iter().map(|m| (m.model_name.to_lowercase(), m)).collect();
     let always = curated.always_listed();
     let pinned: HashSet<String> = always.iter().map(|id| id.to_lowercase()).collect();
     let mut stats = Stats::default();
@@ -878,7 +885,12 @@ pub fn build_with(
         if batch.is_empty() {
             break;
         }
-        let outcomes = process_batch(hf, curated, &claims, batch.iter().map(|(repo, _)| (repo, before.get(&repo.id.to_lowercase()).copied())));
+        let outcomes = process_batch(
+            hf,
+            curated,
+            &claims,
+            batch.iter().map(|(repo, _)| (repo, before.get(&repo.id.to_lowercase()).copied())),
+        );
         for ((repo, is_pinned), outcome) in batch.into_iter().zip(outcomes) {
             let key = repo.id.to_lowercase();
             match outcome {
@@ -894,7 +906,8 @@ pub fn build_with(
                         notes.insert(key.clone(), note);
                     }
                     taken += usize::from(!is_pinned);
-                    let place = if is_pinned { "pinned".to_string() } else { format!("{taken}/{}", curated.max_models) };
+                    let place =
+                        if is_pinned { "pinned".to_string() } else { format!("{taken}/{}", curated.max_models) };
                     log(format!("[{place}] read {}: {} files, {} bytes", repo.id, model.files.len(), model.size));
                     models.push(model);
                 }
@@ -921,10 +934,10 @@ pub fn build_with(
     let mut families: Vec<(String, String, String)> = Vec::new();
     for model in &models {
         let family = variant_family(&model.model_name);
-        if !families.iter().any(|(key, _, _)| key == &family) {
-            if let Some((owner, name)) = split_id(&model.model_name) {
-                families.push((family, owner.to_string(), family_name(name).to_string()));
-            }
+        if !families.iter().any(|(key, _, _)| key == &family)
+            && let Some((owner, name)) = split_id(&model.model_name)
+        {
+            families.push((family, owner.to_string(), family_name(name).to_string()));
         }
     }
     let mut siblings = 0usize;
@@ -973,7 +986,12 @@ pub fn build_with(
             let room = (curated.max_siblings - siblings).min(READERS);
             let batch: Vec<Repo> = candidates.drain(..room.min(candidates.len())).collect();
             stats.examined += batch.len();
-            let outcomes = process_batch(hf, curated, &claims, batch.iter().map(|repo| (repo, before.get(&repo.id.to_lowercase()).copied())));
+            let outcomes = process_batch(
+                hf,
+                curated,
+                &claims,
+                batch.iter().map(|repo| (repo, before.get(&repo.id.to_lowercase()).copied())),
+            );
             for (repo, outcome) in batch.into_iter().zip(outcomes) {
                 let key = repo.id.to_lowercase();
                 match outcome {
@@ -988,7 +1006,12 @@ pub fn build_with(
                         if let Some(note) = note {
                             notes.insert(key, note);
                         }
-                        log(format!("[variant {siblings}] read {}: {} files, {} bytes", repo.id, model.files.len(), model.size));
+                        log(format!(
+                            "[variant {siblings}] read {}: {} files, {} bytes",
+                            repo.id,
+                            model.files.len(),
+                            model.size
+                        ));
                         models.push(model);
                     }
                     Ok(Outcome::Rejected(reason)) => note_rejected(&mut stats, log, &repo.id, reason),
@@ -1006,7 +1029,11 @@ pub fn build_with(
 
     // An entry kept after an error or carried over was not judged by `process`: the exclusions apply to it as well.
     models.retain(|m| {
-        let reason = if curated.exclusions().names(&m.model_name) { Some(Reason::ExcludedRepo) } else { curated.safety_exclusion(m) };
+        let reason = if curated.exclusions().names(&m.model_name) {
+            Some(Reason::ExcludedRepo)
+        } else {
+            curated.safety_exclusion(m)
+        };
         match reason {
             Some(reason) => {
                 note_rejected(&mut stats, log, &m.model_name, reason);
@@ -1168,7 +1195,11 @@ fn process(
         if parts.is_empty() || !parts.iter().all(|part| has(part)) {
             return Ok(Outcome::Rejected(Reason::MissingFiles));
         }
-        let names: Vec<&str> = index.get("weight_map").and_then(|m| m.as_object()).map(|m| m.keys().map(String::as_str).collect()).unwrap_or_default();
+        let names: Vec<&str> = index
+            .get("weight_map")
+            .and_then(|m| m.as_object())
+            .map(|m| m.keys().map(String::as_str).collect())
+            .unwrap_or_default();
         if unreadable_layout(&architecture, &names) {
             return Ok(Outcome::Rejected(Reason::UnreadableLayout));
         }
@@ -1177,7 +1208,11 @@ fn process(
     // The chat template: the tokenizer's configuration, or a file of its own.
     let mut template = None;
     if has("tokenizer_config.json") {
-        template = read("tokenizer_config.json", SMALL_FILE_LIMIT)?.as_deref().and_then(json_of).as_ref().and_then(template_in);
+        template = read("tokenizer_config.json", SMALL_FILE_LIMIT)?
+            .as_deref()
+            .and_then(json_of)
+            .as_ref()
+            .and_then(template_in);
     }
     if template.is_none() && has("chat_template.jinja") {
         template = read("chat_template.jinja", SMALL_FILE_LIMIT)?
@@ -1185,7 +1220,8 @@ fn process(
             .filter(|t| !t.trim().is_empty());
     }
     if template.is_none() && has("chat_template.json") {
-        template = read("chat_template.json", SMALL_FILE_LIMIT)?.as_deref().and_then(json_of).as_ref().and_then(template_in);
+        template =
+            read("chat_template.json", SMALL_FILE_LIMIT)?.as_deref().and_then(json_of).as_ref().and_then(template_in);
     }
     let Some(template) = template else {
         return Ok(Outcome::Rejected(Reason::NoChatTemplate));
@@ -1274,11 +1310,8 @@ fn process(
         }
         found
     };
-    let active_params = capabilities
-        .iter()
-        .any(|c| c == classify::MOE)
-        .then(|| safety::active_params(id, params))
-        .flatten();
+    let active_params =
+        capabilities.iter().any(|c| c == classify::MOE).then(|| safety::active_params(id, params)).flatten();
     Ok(Outcome::Fetched {
         model: MlxModel {
             model_name: repo.id.clone(),
@@ -1388,7 +1421,9 @@ mod tests {
             Ok(self
                 .repos
                 .iter()
-                .filter(|r| r.id.starts_with(&format!("{author}/")) && r.id.to_lowercase().contains(&text.to_lowercase()))
+                .filter(|r| {
+                    r.id.starts_with(&format!("{author}/")) && r.id.to_lowercase().contains(&text.to_lowercase())
+                })
                 .cloned()
                 .collect())
         }
@@ -1400,7 +1435,12 @@ mod tests {
             let mut out = Vec::new();
             for ((repo, name), body) in &self.files {
                 if repo == id {
-                    out.push(TreeEntry { kind: "file".into(), path: name.clone(), size: Some(body.len() as u64), lfs: None });
+                    out.push(TreeEntry {
+                        kind: "file".into(),
+                        path: name.clone(),
+                        size: Some(body.len() as u64),
+                        lfs: None,
+                    });
                 }
             }
             for ((repo, name), (size, oid)) in &self.lfs {
@@ -1437,7 +1477,8 @@ mod tests {
     }
 
     fn curated() -> MlxCurated {
-        MlxCurated::parse("model_types = [\"qwen3\", \"llama\"]\nvision_model_types = [\"qwen2_5_vl\", \"qwen3\"]\n").unwrap()
+        MlxCurated::parse("model_types = [\"qwen3\", \"llama\"]\nvision_model_types = [\"qwen2_5_vl\", \"qwen3\"]\n")
+            .unwrap()
     }
 
     fn config(extra: &str) -> String {
@@ -1471,11 +1512,18 @@ mod tests {
         assert_eq!(model.context_length, Some(40960));
         assert!(model.capabilities.contains(&"tools".to_string()), "{:?}", model.capabilities);
         let names: Vec<&str> = model.files.iter().map(|f| f.name.as_str()).collect();
-        assert_eq!(names, ["config.json", "model.safetensors", "tokenizer.json", "tokenizer_config.json"], "no README, nothing below the top");
+        assert_eq!(
+            names,
+            ["config.json", "model.safetensors", "tokenizer.json", "tokenizer_config.json"],
+            "no README, nothing below the top"
+        );
         let config_file = &model.files[0];
         assert_eq!(config_file.sha256, hex(cfg.as_bytes()), "a file in git is hashed here");
         assert_eq!(config_file.size, cfg.len() as u64);
-        assert_eq!(config_file.path, format!("https://huggingface.co/mlx-community/Tiny-4bit/resolve/{SHA}/config.json"));
+        assert_eq!(
+            config_file.path,
+            format!("https://huggingface.co/mlx-community/Tiny-4bit/resolve/{SHA}/config.json")
+        );
         assert_eq!(model.files[1].sha256, WEIGHTS_SHA, "a file in LFS has Hugging Face's");
         assert_eq!(model.size, model.files.iter().map(|f| f.size).sum::<u64>());
         // Read once, though it is both understood and hashed.
@@ -1499,15 +1547,28 @@ mod tests {
         let one_bit = config(",\"quantization\":{\"bits\":1}");
         // A mode the engine has no kernel for.
         let mx = config(",\"quantization\":{\"bits\":4,\"mode\":\"oq\"}");
-        let index = "{\"weight_map\":{\"a\":\"model-00001-of-00002.safetensors\",\"b\":\"model-00002-of-00002.safetensors\"}}";
+        let index =
+            "{\"weight_map\":{\"a\":\"model-00001-of-00002.safetensors\",\"b\":\"model-00002-of-00002.safetensors\"}}";
         let plain = config("");
         let fake = Fake::default();
         let fake = with(fake, "a/unknown-arch", "gemma9", gemma, &[], &["model.safetensors"]);
         let fake = with(fake, "a/one-bit", "qwen3", &one_bit, &[], &["model.safetensors"]);
         let fake = with(fake, "a/mx", "qwen3", &mx, &[], &["model.safetensors"]);
-        let fake = with(fake, "a/missing-part", "qwen3", &plain, &[("model.safetensors.index.json", index)], &["model-00001-of-00002.safetensors"]);
+        let fake = with(
+            fake,
+            "a/missing-part",
+            "qwen3",
+            &plain,
+            &[("model.safetensors.index.json", index)],
+            &["model-00001-of-00002.safetensors"],
+        );
         let fake = with(fake, "a/no-weights", "qwen3", &plain, &[], &[]);
-        let fake = fake.with("a/no-template", "qwen3", &[("config.json", &plain), ("tokenizer.json", "{}"), ("tokenizer_config.json", "{}")], &["model.safetensors"]);
+        let fake = fake.with(
+            "a/no-template",
+            "qwen3",
+            &[("config.json", &plain), ("tokenizer.json", "{}"), ("tokenizer_config.json", "{}")],
+            &["model.safetensors"],
+        );
         let fake = fake.with("a/no-tokenizer", "qwen3", &[("config.json", &plain)], &["model.safetensors"]);
         let (catalog, stats) = run(&fake);
         assert!(catalog.models.is_empty(), "{:?}", catalog.models);
@@ -1526,10 +1587,35 @@ mod tests {
         let tok = tokenizer_config();
         let vl = r#"{"model_type":"qwen2_5_vl","vision_config":{"depth":32},"text_config":{"max_position_embeddings":32768}}"#;
         let mut fake = Fake::default()
-            .with("o/Sees-4bit", "qwen2_5_vl", &[("config.json", vl), ("tokenizer.json", "{}"), ("tokenizer_config.json", &tok), ("preprocessor_config.json", "{}")], &["model.safetensors"])
-            .with("o/Blind-4bit", "qwen2_5_vl", &[("config.json", vl), ("tokenizer.json", "{}"), ("tokenizer_config.json", &tok)], &["model.safetensors"])
-            .with("o/Text-4bit", "qwen3", &[("config.json", &config("")), ("tokenizer.json", "{}"), ("tokenizer_config.json", &tok)], &["model.safetensors"])
-            .with("o/Talks-4bit", "qwen3", &[("config.json", &config("")), ("tokenizer.json", "{}"), ("tokenizer_config.json", &tok)], &["model.safetensors"]);
+            .with(
+                "o/Sees-4bit",
+                "qwen2_5_vl",
+                &[
+                    ("config.json", vl),
+                    ("tokenizer.json", "{}"),
+                    ("tokenizer_config.json", &tok),
+                    ("preprocessor_config.json", "{}"),
+                ],
+                &["model.safetensors"],
+            )
+            .with(
+                "o/Blind-4bit",
+                "qwen2_5_vl",
+                &[("config.json", vl), ("tokenizer.json", "{}"), ("tokenizer_config.json", &tok)],
+                &["model.safetensors"],
+            )
+            .with(
+                "o/Text-4bit",
+                "qwen3",
+                &[("config.json", &config("")), ("tokenizer.json", "{}"), ("tokenizer_config.json", &tok)],
+                &["model.safetensors"],
+            )
+            .with(
+                "o/Talks-4bit",
+                "qwen3",
+                &[("config.json", &config("")), ("tokenizer.json", "{}"), ("tokenizer_config.json", &tok)],
+                &["model.safetensors"],
+            );
         // Hugging Face labels a model that sees images `image-text-to-text`; one that speaks is no chat model here.
         fake.repos[0].pipeline_tag = Some("image-text-to-text".into());
         fake.repos[3].pipeline_tag = Some("text-to-speech".into());
@@ -1540,7 +1626,11 @@ mod tests {
         assert!(sees.capabilities.contains(&"vision".to_string()), "{:?}", sees.capabilities);
         assert!(sees.files.iter().any(|f| f.name == "preprocessor_config.json"));
         assert!(!catalog.models[1].capabilities.contains(&"vision".to_string()));
-        assert_eq!(stats.rejected.get(&Reason::ExcludedArchitecture).copied(), Some(1), "a vision architecture without its processor");
+        assert_eq!(
+            stats.rejected.get(&Reason::ExcludedArchitecture).copied(),
+            Some(1),
+            "a vision architecture without its processor"
+        );
         assert_eq!(stats.rejected.get(&Reason::NotAChatPipeline).copied(), Some(1));
     }
 
@@ -1548,9 +1638,13 @@ mod tests {
     #[test]
     fn an_entry_names_the_repository_it_was_made_from_and_an_unchanged_one_gets_it_from_the_list() {
         let plain = config("");
-        let files: &[(&str, &str)] = &[("config.json", &plain), ("tokenizer.json", "{}"), ("chat_template.jinja", TEMPLATE)];
+        let files: &[(&str, &str)] =
+            &[("config.json", &plain), ("tokenizer.json", "{}"), ("chat_template.jinja", TEMPLATE)];
         let mut fake = Fake::default().with("o/Gemma-4bit", "qwen3", files, &["model.safetensors"]);
-        fake.repos[0].tags = vec!["base_model:google/gemma-4-26B-A4B-it".into(), "base_model:quantized:google/gemma-4-26B-A4B-it".into()];
+        fake.repos[0].tags = vec![
+            "base_model:google/gemma-4-26B-A4B-it".into(),
+            "base_model:quantized:google/gemma-4-26B-A4B-it".into(),
+        ];
         let (first, _) = run(&fake);
         assert_eq!(first.models[0].base_model.as_deref(), Some("google/gemma-4-26B-A4B-it"));
         assert!(render(&first).contains(r#""base_model":"google/gemma-4-26B-A4B-it""#));
@@ -1578,7 +1672,11 @@ mod tests {
         let (again, stats) = build(&fake, &curated(), &first.carried(false), &mut |_| {}).unwrap();
         assert_eq!(stats.reused, 1);
         // Only the search for the model's other quantizations: nothing of the repository is read again.
-        assert!(fake.asked.lock().unwrap().iter().all(|a| a.starts_with("search ")), "{:?}", fake.asked.lock().unwrap());
+        assert!(
+            fake.asked.lock().unwrap().iter().all(|a| a.starts_with("search ")),
+            "{:?}",
+            fake.asked.lock().unwrap()
+        );
         assert_eq!(again.models, first.models);
         // Another rule version reads it again.
         let mut older = first.clone();
@@ -1637,7 +1735,11 @@ mod tests {
         assert!(good.problems().is_empty(), "{:?}", good.problems());
         // A mark the app would drop is a problem of the entry (the app reads it whole or not at all).
         let mut marked = good.clone();
-        marked.collm = Some(CollmMark { level: "tested".into(), checked: "2026-11-23".into(), note: Some("Runs in Collm.".into()) });
+        marked.collm = Some(CollmMark {
+            level: "tested".into(),
+            checked: "2026-11-23".into(),
+            note: Some("Runs in Collm.".into()),
+        });
         assert!(marked.problems().is_empty(), "{:?}", marked.problems());
         marked.collm = Some(CollmMark { level: "loved".into(), checked: "2026-02-30".into(), note: None });
         assert_eq!(marked.problems().len(), 2, "{:?}", marked.problems());
@@ -1672,7 +1774,9 @@ mod tests {
         let blurb = "This model mlx-community/Qwen3-4B-4bit was converted to MLX format from Qwen/Qwen3-4B using mlx-lm version 0.26.2.";
         assert!(is_conversion_blurb(blurb));
         assert!(is_conversion_blurb("The Model a/b was converted to MLX format from c/d using mlx-lm version 0.20."));
-        assert!(is_conversion_blurb("Model creator: Qwen Original model: Qwen3-4B MLX quantization: provided by LM Studio team"));
+        assert!(is_conversion_blurb(
+            "Model creator: Qwen Original model: Qwen3-4B MLX quantization: provided by LM Studio team"
+        ));
         assert!(is_conversion_blurb("Compatibility: Apple Silicon Macs Model creator: Qwen Original model: Qwen3-4B"));
         assert!(!is_conversion_blurb("A small model that answers questions about the weather."));
         // The tags' note first; the source the blurb names when there are none; nothing when neither says.
@@ -1713,7 +1817,13 @@ mod tests {
         let (four, three) = (affine(4), affine(3));
         let mx = config(",\"quantization\":{\"group_size\":32,\"bits\":4,\"mode\":\"mxfp4\"}");
         let odd = config(",\"quantization\":{\"group_size\":32,\"bits\":4,\"mode\":\"oq\"}");
-        let files = |cfg: &str| vec![("config.json", cfg.to_string()), ("tokenizer.json", "{}".to_string()), ("tokenizer_config.json", tok.clone())];
+        let files = |cfg: &str| {
+            vec![
+                ("config.json", cfg.to_string()),
+                ("tokenizer.json", "{}".to_string()),
+                ("tokenizer_config.json", tok.clone()),
+            ]
+        };
         let with = |fake: Fake, id: &str, cfg: &str| {
             let owned = files(cfg);
             let refs: Vec<(&str, &str)> = owned.iter().map(|(a, b)| (*a, b.as_str())).collect();
@@ -1738,7 +1848,8 @@ mod tests {
     }
 
     #[test]
-    fn a_download_floor_judges_the_models_of_the_list_and_never_a_pinned_one_or_another_quantization_of_a_taken_model() {
+    fn a_download_floor_judges_the_models_of_the_list_and_never_a_pinned_one_or_another_quantization_of_a_taken_model()
+    {
         let tok = tokenizer_config();
         let cfg = config(",\"quantization\":{\"group_size\":64,\"bits\":4}");
         let owned = [("config.json", cfg), ("tokenizer.json", "{}".to_string()), ("tokenizer_config.json", tok)];
@@ -1801,7 +1912,11 @@ mod tests {
         let (catalog, _) = run(&fake);
 
         let caps = |id: &str| catalog.models.iter().find(|m| m.model_name == id).unwrap().capabilities.clone();
-        assert_eq!(caps("conv/Helper-30B-4bit"), ["agent", "tools"], "the converter's card says nothing; the maker's does");
+        assert_eq!(
+            caps("conv/Helper-30B-4bit"),
+            ["agent", "tools"],
+            "the converter's card says nothing; the maker's does"
+        );
         assert_eq!(caps("conv/Helper-30B-8bit"), ["agent", "tools"]);
         assert_eq!(caps("tune/Helper-30B-Tuned-4bit"), ["tools"], "a fine-tune is another model");
         let reads = fake.asked.lock().unwrap().iter().filter(|a| *a == "readme Maker/Helper-30B").count();
@@ -1836,7 +1951,10 @@ mod tests {
             assert!(err.contains(why), "{bad}: {err}");
         }
         let long = "x".repeat(MARK_NOTE_MAX + 1);
-        let err = MlxCurated::parse(&format!("{base}[[mark]]\nrepo = \"o/m\"\nlevel = \"tested\"\nchecked = \"2026-11-23\"\nnote = \"{long}\"\n")).unwrap_err();
+        let err = MlxCurated::parse(&format!(
+            "{base}[[mark]]\nrepo = \"o/m\"\nlevel = \"tested\"\nchecked = \"2026-11-23\"\nnote = \"{long}\"\n"
+        ))
+        .unwrap_err();
         assert!(err.contains("longer than"), "{err}");
         let twice = MlxCurated::parse(&format!(
             "{base}[[mark]]\nrepo = \"o/m\"\nlevel = \"tested\"\nchecked = \"2026-11-23\"\n[[mark]]\nrepo = \"O/M\"\nlevel = \"tested\"\nchecked = \"2026-11-23\"\n"
@@ -1870,9 +1988,15 @@ mod tests {
             collm: Some(CollmMark { level: "tested".into(), checked: "2026-01-01".into(), note: None }),
             ..MlxModel::default()
         };
-        let mut catalog = MlxCatalog { models: vec![entry("nace-ai/Qwen3.5-9B-MLX-Q5"), entry("o/other")], ..MlxCatalog::empty() };
+        let mut catalog =
+            MlxCatalog { models: vec![entry("nace-ai/Qwen3.5-9B-MLX-Q5"), entry("o/other")], ..MlxCatalog::empty() };
         let marks = vec![
-            MarkEntry { repo: "NACE-AI/qwen3.5-9b-mlx-q5".into(), level: "tested".into(), checked: "2026-11-23".into(), note: Some(" Agent runs. ".into()) },
+            MarkEntry {
+                repo: "NACE-AI/qwen3.5-9b-mlx-q5".into(),
+                level: "tested".into(),
+                checked: "2026-11-23".into(),
+                note: Some(" Agent runs. ".into()),
+            },
             MarkEntry { repo: "o/gone".into(), level: "tested".into(), checked: "2026-11-23".into(), note: None },
         ];
         assert_eq!(catalog.apply_marks(&marks), vec!["o/gone".to_string()]);
@@ -1899,10 +2023,15 @@ mod tests {
 
     #[test]
     fn an_inkling_conversion_in_mlx_vlm_layout_is_not_offered_and_others_are() {
-        let vlm = ["language_model.model.final_input.query", "language_model.lm_head.weight", "vision_tower.blocks.0.attn.qkv.weight"];
+        let vlm = [
+            "language_model.model.final_input.query",
+            "language_model.lm_head.weight",
+            "vision_tower.blocks.0.attn.qkv.weight",
+        ];
         assert!(unreadable_layout("inkling2_loop", &vlm));
         assert!(unreadable_layout("inkling2", &vlm));
-        let mlx_lm = ["model.language_model.final_input.query", "lm_head.weight", "model.vision_tower.blocks.0.attn.qkv.weight"];
+        let mlx_lm =
+            ["model.language_model.final_input.query", "lm_head.weight", "model.vision_tower.blocks.0.attn.qkv.weight"];
         assert!(!unreadable_layout("inkling2_loop", &mlx_lm));
         // A text layout with no language_model (`model.final_input`): the port reads `language_model.final_input` and fails.
         let text_only = ["model.final_input.query", "model.layers.0.self_attn.q_proj.weight", "lm_head.weight"];
@@ -1917,7 +2046,7 @@ mod tests {
     fn a_quantized_folder_has_no_parameter_count_the_hub_counts_packed_values() {
         let quantized = config(",\"num_experts\":128,\"quantization\":{\"group_size\":64,\"bits\":8}");
         let tok = tokenizer_config();
-        let owned = vec![("config.json", quantized), ("tokenizer.json", "{}".to_string()), ("tokenizer_config.json", tok)];
+        let owned = [("config.json", quantized), ("tokenizer.json", "{}".to_string()), ("tokenizer_config.json", tok)];
         let refs: Vec<(&str, &str)> = owned.iter().map(|(a, b)| (*a, b.as_str())).collect();
         let mut fake = Fake::default().with("o/Moe-26B-A4B-8bit", "qwen3", &refs, &["model.safetensors"]);
         // What the Hub said of a real 8-bit Inkling 2 Mini of 26 billion parameters.
@@ -1941,9 +2070,16 @@ mod tests {
 
     #[test]
     fn a_full_read_takes_the_parameters_the_active_size_the_downloads_and_the_safety_block() {
-        let moe = config(",\"num_experts\":128,\"num_experts_per_tok\":8,\"auto_map\":{\"AutoModel\":\"modeling_x.X\"}");
+        let moe =
+            config(",\"num_experts\":128,\"num_experts_per_tok\":8,\"auto_map\":{\"AutoModel\":\"modeling_x.X\"}");
         let tok = tokenizer_config();
-        let folder = |cfg: &str| vec![("config.json", cfg.to_string()), ("tokenizer.json", "{}".to_string()), ("tokenizer_config.json", tok.clone())];
+        let folder = |cfg: &str| {
+            vec![
+                ("config.json", cfg.to_string()),
+                ("tokenizer.json", "{}".to_string()),
+                ("tokenizer_config.json", tok.clone()),
+            ]
+        };
         let owned = folder(&moe);
         let refs: Vec<(&str, &str)> = owned.iter().map(|(a, b)| (*a, b.as_str())).collect();
         let mut fake = Fake::default().with("o/Moe-30B-A3B-4bit", "qwen3", &refs, &["model.safetensors"]);
@@ -1959,7 +2095,10 @@ mod tests {
         let (catalog, stats) = run(&fake);
         assert_eq!(stats.fetched, 2, "{stats:?}");
         let moe = catalog.models.iter().find(|m| m.model_name == "o/Moe-30B-A3B-4bit").unwrap();
-        assert_eq!((moe.params, moe.active_params, moe.downloads_all_time), (Some(30_532_122_624), Some(3_000_000_000), Some(5_000)));
+        assert_eq!(
+            (moe.params, moe.active_params, moe.downloads_all_time),
+            (Some(30_532_122_624), Some(3_000_000_000), Some(5_000))
+        );
         let safety = moe.safety.unwrap();
         assert!(safety.code, "auto_map in config.json");
         assert!(!safety.pickle);
@@ -1977,13 +2116,20 @@ mod tests {
     #[test]
     fn a_folder_the_scan_flags_is_left_out_and_a_renewed_count_reaches_an_unchanged_one() {
         let plain = config("");
-        let files: &[(&str, &str)] = &[("config.json", &plain), ("tokenizer.json", "{}"), ("chat_template.jinja", TEMPLATE)];
-        let mut fake = Fake::default()
-            .with("o/Bad-4bit", "qwen3", files, &["model.safetensors"])
-            .with("o/Good-4bit", "qwen3", files, &["model.safetensors"]);
+        let files: &[(&str, &str)] =
+            &[("config.json", &plain), ("tokenizer.json", "{}"), ("chat_template.jinja", TEMPLATE)];
+        let mut fake = Fake::default().with("o/Bad-4bit", "qwen3", files, &["model.safetensors"]).with(
+            "o/Good-4bit",
+            "qwen3",
+            files,
+            &["model.safetensors"],
+        );
         fake.security.insert(
             "o/Bad-4bit".into(),
-            RepoSecurity { scans_done: true, files_with_issues: vec![FileIssue { path: "model.safetensors".into(), level: "unsafe".into() }] },
+            RepoSecurity {
+                scans_done: true,
+                files_with_issues: vec![FileIssue { path: "model.safetensors".into(), level: "unsafe".into() }],
+            },
         );
         let (first, stats) = run(&fake);
         let names: Vec<&str> = first.models.iter().map(|m| m.model_name.as_str()).collect();
@@ -1995,16 +2141,23 @@ mod tests {
         assert_eq!((stats.reused, stats.fetched), (1, 0));
         assert_eq!(again.models[0].downloads_all_time, Some(77));
         assert_eq!(again.models[0].safety, first.models[0].safety, "what the full read found is carried over");
-        assert!(!fake.asked.lock().unwrap().iter().any(|a| a == "security o/Good-4bit"), "the scan of an unchanged repository is not asked again");
+        assert!(
+            !fake.asked.lock().unwrap().iter().any(|a| a == "security o/Good-4bit"),
+            "the scan of an unchanged repository is not asked again"
+        );
     }
 
     #[test]
     fn other_quantizations_are_searched_for_on_a_full_read_and_carried_over_otherwise() {
         let plain = config("");
-        let files: &[(&str, &str)] = &[("config.json", &plain), ("tokenizer.json", "{}"), ("chat_template.jinja", TEMPLATE)];
-        let mut fake = Fake::default()
-            .with("o/Big-4bit", "qwen3", files, &["model.safetensors"])
-            .with("o/Big-3bit", "qwen3", files, &["model.safetensors"]);
+        let files: &[(&str, &str)] =
+            &[("config.json", &plain), ("tokenizer.json", "{}"), ("chat_template.jinja", TEMPLATE)];
+        let mut fake = Fake::default().with("o/Big-4bit", "qwen3", files, &["model.safetensors"]).with(
+            "o/Big-3bit",
+            "qwen3",
+            files,
+            &["model.safetensors"],
+        );
         fake.unlisted = vec![fake.repos[1].clone()];
         let (first, _) = run(&fake);
         let names = |c: &MlxCatalog| c.models.iter().map(|m| m.model_name.clone()).collect::<Vec<_>>();
@@ -2015,12 +2168,17 @@ mod tests {
         fake.asked.lock().unwrap().clear();
         let (again, stats) = build(&fake, &curated(), &first.carried(false), &mut |_| {}).unwrap();
         assert_eq!(names(&again), names(&first));
-        assert!(!fake.asked.lock().unwrap().iter().any(|a| a.starts_with("search ")), "{:?}", fake.asked.lock().unwrap());
+        assert!(
+            !fake.asked.lock().unwrap().iter().any(|a| a.starts_with("search ")),
+            "{:?}",
+            fake.asked.lock().unwrap()
+        );
         assert_eq!((stats.fetched, stats.reused, stats.families_carried), (0, 2, 1));
 
         // A request to read everything searches again, though the fallback holds the last catalog.
         fake.asked.lock().unwrap().clear();
-        let (_, stats) = build_with(&fake, &curated(), &MlxCatalog::empty(), &first, true, "2026-12-05", &mut |_| {}).unwrap();
+        let (_, stats) =
+            build_with(&fake, &curated(), &MlxCatalog::empty(), &first, true, "2026-12-05", &mut |_| {}).unwrap();
         assert!(fake.asked.lock().unwrap().contains(&"search o Big".to_string()));
         assert_eq!(stats.families_carried, 0);
 
@@ -2033,7 +2191,8 @@ mod tests {
     #[test]
     fn an_entry_kept_after_errors_is_dropped_after_a_week_and_a_pinned_one_that_cannot_be_read_is_no_model() {
         let plain = config("");
-        let files: &[(&str, &str)] = &[("config.json", &plain), ("tokenizer.json", "{}"), ("chat_template.jinja", TEMPLATE)];
+        let files: &[(&str, &str)] =
+            &[("config.json", &plain), ("tokenizer.json", "{}"), ("chat_template.jinja", TEMPLATE)];
         let mut fake = Fake::default().with("o/A-4bit", "qwen3", files, &["model.safetensors"]);
         let (first, _) = run(&fake);
         fake.repos[0].sha = Some("fedcba9876543210fedcba9876543210fedcba98".into());
@@ -2054,7 +2213,8 @@ mod tests {
         assert_eq!(healed.models[0].failing_since, None);
 
         // Pinned: the list shows one, and the other, which the list does not, is asked for on its own and does not answer.
-        let pinned = MlxCurated::parse("model_types = [\"qwen3\"]\npinned = [\"o/A-4bit\", \"o/Elsewhere-4bit\"]\n").unwrap();
+        let pinned =
+            MlxCurated::parse("model_types = [\"qwen3\"]\npinned = [\"o/A-4bit\", \"o/Elsewhere-4bit\"]\n").unwrap();
         let fake = Fake::default().with("o/A-4bit", "qwen3", files, &["model.safetensors"]);
         let (catalog, _) = build(&fake, &pinned, &MlxCatalog::empty(), &mut |_| {}).unwrap();
         assert_eq!(catalog.models.len(), 1, "the other pinned one does not exist (the fake has no mlx_repo for it)");
@@ -2066,9 +2226,21 @@ mod tests {
         let tok = tokenizer_config();
         let plain = config("");
         let wants_code = config(",\"auto_map\":{\"AutoModel\":\"modeling_x.X\"}");
-        let folder = |cfg: &str| vec![("config.json", cfg.to_string()), ("tokenizer.json", "{}".to_string()), ("tokenizer_config.json", tok.clone())];
+        let folder = |cfg: &str| {
+            vec![
+                ("config.json", cfg.to_string()),
+                ("tokenizer.json", "{}".to_string()),
+                ("tokenizer_config.json", tok.clone()),
+            ]
+        };
         let mut fake = Fake::default();
-        for (id, cfg) in [("o/Code-4bit", &wants_code), ("o/Pick-4bit", &plain), ("o/Unk-4bit", &plain), ("o/Half-4bit", &plain), ("o/Clean-4bit", &plain)] {
+        for (id, cfg) in [
+            ("o/Code-4bit", &wants_code),
+            ("o/Pick-4bit", &plain),
+            ("o/Unk-4bit", &plain),
+            ("o/Half-4bit", &plain),
+            ("o/Clean-4bit", &plain),
+        ] {
             let owned = folder(cfg);
             let refs: Vec<(&str, &str)> = owned.iter().map(|(a, b)| (*a, b.as_str())).collect();
             fake = fake.with(id, "qwen3", &refs, &["model.safetensors"]);
@@ -2120,7 +2292,13 @@ mod tests {
         let fake = exclusion_fake();
         let mark = |repo: &str| format!("[[mark]]\nrepo = \"{repo}\"\nlevel = \"tested\"\nchecked = \"2026-12-01\"\n");
         let rules = "exclude_code = true\nexclude_pickle = true\nexclude_unverified = true\n";
-        let toml = format!("{rules}exclude_repos = [\"O/CLEAN-4bit\"]\npinned = [\"o/Clean-4bit\"]\n{}{}{}{}", mark("o/Code-4bit"), mark("o/Pick-4bit"), mark("o/Unk-4bit"), mark("o/Clean-4bit"));
+        let toml = format!(
+            "{rules}exclude_repos = [\"O/CLEAN-4bit\"]\npinned = [\"o/Clean-4bit\"]\n{}{}{}{}",
+            mark("o/Code-4bit"),
+            mark("o/Pick-4bit"),
+            mark("o/Unk-4bit"),
+            mark("o/Clean-4bit")
+        );
         let curated = MlxCurated::parse(&format!("model_types = [\"qwen3\"]\n{toml}")).unwrap();
         let mut log = Vec::new();
         let (catalog, stats) = build(&fake, &curated, &MlxCatalog::empty(), &mut |l| log.push(l)).unwrap();
@@ -2135,7 +2313,9 @@ mod tests {
         let fake = exclusion_fake();
         let (first, _) = build(&fake, &with_toml(""), &MlxCatalog::empty(), &mut |_| {}).unwrap();
         // Same commits: every entry is reused, and the rule still applies to it.
-        let rules = with_toml("exclude_code = true\nexclude_pickle = true\nexclude_unverified = true\nexclude_repos = [\"o/Half-4bit\"]\n");
+        let rules = with_toml(
+            "exclude_code = true\nexclude_pickle = true\nexclude_unverified = true\nexclude_repos = [\"o/Half-4bit\"]\n",
+        );
         let (again, stats) = build(&fake, &rules, &first.carried(false), &mut |_| {}).unwrap();
         assert_eq!(names(&again), ["o/Clean-4bit"]);
         assert_eq!(stats.reused, 1);
@@ -2145,7 +2325,8 @@ mod tests {
         for repo in &mut broken.repos {
             repo.sha = Some("fedcba9876543210fedcba9876543210fedcba98".into());
         }
-        let (kept, _) = build(&broken, &with_toml("exclude_code = true\n"), &first.carried(false), &mut |_| {}).unwrap();
+        let (kept, _) =
+            build(&broken, &with_toml("exclude_code = true\n"), &first.carried(false), &mut |_| {}).unwrap();
         assert!(!names(&kept).contains(&"o/Code-4bit"), "{:?}", names(&kept));
     }
 
@@ -2154,7 +2335,8 @@ mod tests {
     #[test]
     fn reading_in_batches_keeps_the_limit_and_the_list_s_order() {
         let plain = config("");
-        let files: &[(&str, &str)] = &[("config.json", &plain), ("tokenizer.json", "{}"), ("chat_template.jinja", TEMPLATE)];
+        let files: &[(&str, &str)] =
+            &[("config.json", &plain), ("tokenizer.json", "{}"), ("chat_template.jinja", TEMPLATE)];
         let mut fake = Fake::default();
         for i in 0..20 {
             fake = fake.with(&format!("o{i:02}/M{i:02}-4bit"), "qwen3", files, &["model.safetensors"]);
@@ -2165,10 +2347,14 @@ mod tests {
         }
         let curated = MlxCurated::parse("model_types = [\"qwen3\"]\nmax_models = 9\nmax_siblings = 0\n").unwrap();
         let (catalog, stats) = build(&fake, &curated, &MlxCatalog::empty(), &mut |_| {}).unwrap();
-        let expected: Vec<String> = (0..20).filter(|i| i % 3 != 0).take(9).map(|i| format!("o{i:02}/M{i:02}-4bit")).collect();
+        let expected: Vec<String> =
+            (0..20).filter(|i| i % 3 != 0).take(9).map(|i| format!("o{i:02}/M{i:02}-4bit")).collect();
         assert_eq!(names(&catalog), expected);
         assert_eq!(stats.rejected.get(&Reason::MissingFiles), Some(&5), "only those before the ninth taken were read");
-        assert!(!fake.asked.lock().unwrap().iter().any(|a| a.starts_with("tree o14") || a.starts_with("tree o15")), "nothing past the limit is read");
+        assert!(
+            !fake.asked.lock().unwrap().iter().any(|a| a.starts_with("tree o14") || a.starts_with("tree o15")),
+            "nothing past the limit is read"
+        );
     }
 
     #[test]

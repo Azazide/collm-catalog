@@ -110,13 +110,8 @@ impl Curated {
 
 /// Hugging Face's own label for what a model does. A repository with no label is let through and
 /// judged by its chat template; one with any of these is a language model.
-const CHAT_PIPELINES: &[&str] = &[
-    "text-generation",
-    "image-text-to-text",
-    "any-to-any",
-    "text2text-generation",
-    "visual-question-answering",
-];
+const CHAT_PIPELINES: &[&str] =
+    &["text-generation", "image-text-to-text", "any-to-any", "text2text-generation", "visual-question-answering"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Reason {
@@ -162,20 +157,18 @@ impl Reason {
             Reason::Gated => "the files are behind an access form",
             Reason::Disabled => "the repository is disabled",
             Reason::Private => "the repository is private",
-            Reason::NotAChatPipeline => {
-                "Hugging Face labels it as something other than a chat model"
-            }
+            Reason::NotAChatPipeline => "Hugging Face labels it as something other than a chat model",
             Reason::ExcludedName => "its name is on the exclusion list",
             Reason::ExcludedDeveloper => "its owner is on the exclusion list",
             Reason::ExcludedArchitecture => "its architecture is on the exclusion list",
             Reason::NoCommit => "no commit is named",
-            Reason::NoChatTemplate => {
-                "nothing shows it is a chat model (no chat template, no chat label)"
-            }
+            Reason::NoChatTemplate => "nothing shows it is a chat model (no chat template, no chat label)",
             Reason::NoWholeFile => "no weights file is whole (all are cut into parts)",
             Reason::OnlyDrafts => "the only whole files are drafts for speculative decoding",
             Reason::BigEndian => "its files are byte-swapped for a big-endian machine (IBM Z)",
-            Reason::MissingFiles => "a file the model folder needs is missing (configuration, tokenizer or a part of the weights)",
+            Reason::MissingFiles => {
+                "a file the model folder needs is missing (configuration, tokenizer or a part of the weights)"
+            }
             Reason::UnsupportedQuantization => "its weights are quantized in a way the engine does not read",
             Reason::TooLarge => "the model is larger than the catalog offers",
             Reason::UnreadableLayout => "its weights are named in a layout the engine cannot load",
@@ -227,22 +220,14 @@ pub fn prefilter(curated: &Curated, repo: &Repo) -> Result<(), Reason> {
     {
         return Err(Reason::NotAChatPipeline);
     }
-    if curated
-        .exclude_developers
-        .iter()
-        .any(|d| d.eq_ignore_ascii_case(owner))
-    {
+    if curated.exclude_developers.iter().any(|d| d.eq_ignore_ascii_case(owner)) {
         return Err(Reason::ExcludedDeveloper);
     }
     if curated.exclusions().names(&repo.id) {
         return Err(Reason::ExcludedRepo);
     }
     let name = repo.id.to_lowercase();
-    if curated
-        .exclude_name_contains
-        .iter()
-        .any(|part| name.contains(&part.to_lowercase()))
-    {
+    if curated.exclude_name_contains.iter().any(|part| name.contains(&part.to_lowercase())) {
         return Err(Reason::ExcludedName);
     }
     if let Some(arch) = repo.gguf.as_ref().and_then(|g| g.architecture.as_deref())
@@ -263,10 +248,7 @@ pub fn is_projector_architecture(architecture: &str) -> bool {
 /// Never true for a projector's architecture: that is not what the model is, whatever the list says.
 pub fn architecture_excluded(curated: &Curated, architecture: &str) -> bool {
     !is_projector_architecture(architecture)
-        && curated
-            .exclude_architectures
-            .iter()
-            .any(|a| a.eq_ignore_ascii_case(architecture))
+        && curated.exclude_architectures.iter().any(|a| a.eq_ignore_ascii_case(architecture))
 }
 
 pub fn split_id(id: &str) -> Option<(&str, &str)> {
@@ -280,19 +262,12 @@ mod tests {
     use crate::hf::{Gated, GgufInfo};
 
     fn repo(id: &str) -> Repo {
-        Repo {
-            id: id.into(),
-            pipeline_tag: Some("text-generation".into()),
-            ..Repo::default()
-        }
+        Repo { id: id.into(), pipeline_tag: Some("text-generation".into()), ..Repo::default() }
     }
 
     #[test]
     fn a_plain_text_generation_repository_passes() {
-        assert_eq!(
-            prefilter(&Curated::default(), &repo("owner/model-GGUF")),
-            Ok(())
-        );
+        assert_eq!(prefilter(&Curated::default(), &repo("owner/model-GGUF")), Ok(()));
     }
 
     #[test]
@@ -312,13 +287,9 @@ mod tests {
     #[test]
     fn speech_image_and_other_labels_are_out_and_no_label_or_vision_is_in() {
         let c = Curated::default();
-        for tag in [
-            "text-to-speech",
-            "automatic-speech-recognition",
-            "text-to-image",
-            "image-to-video",
-            "feature-extraction",
-        ] {
+        for tag in
+            ["text-to-speech", "automatic-speech-recognition", "text-to-image", "image-to-video", "feature-extraction"]
+        {
             let mut r = repo("o/m");
             r.pipeline_tag = Some(tag.into());
             assert_eq!(prefilter(&c, &r), Err(Reason::NotAChatPipeline), "{tag}");
@@ -339,19 +310,10 @@ mod tests {
             "exclude_developers = [\"BadOwner\"]\nexclude_name_contains = [\"Embed\"]\nexclude_architectures = [\"DFlash\"]",
         )
         .unwrap();
-        assert_eq!(
-            prefilter(&c, &repo("badowner/m")),
-            Err(Reason::ExcludedDeveloper)
-        );
-        assert_eq!(
-            prefilter(&c, &repo("o/my-EMBED-model")),
-            Err(Reason::ExcludedName)
-        );
+        assert_eq!(prefilter(&c, &repo("badowner/m")), Err(Reason::ExcludedDeveloper));
+        assert_eq!(prefilter(&c, &repo("o/my-EMBED-model")), Err(Reason::ExcludedName));
         let mut draft = repo("o/m");
-        draft.gguf = Some(GgufInfo {
-            architecture: Some("dflash".into()),
-            ..GgufInfo::default()
-        });
+        draft.gguf = Some(GgufInfo { architecture: Some("dflash".into()), ..GgufInfo::default() });
         assert_eq!(prefilter(&c, &draft), Err(Reason::ExcludedArchitecture));
         assert_eq!(prefilter(&c, &repo("o/m")), Ok(()));
     }
@@ -359,24 +321,17 @@ mod tests {
     #[test]
     fn a_projectors_architecture_is_never_a_reason_to_leave_a_model_out() {
         let c = Curated::parse("exclude_architectures = [\"clip\", \"dflash\"]").unwrap();
-        assert!(
-            !architecture_excluded(&c, "clip"),
-            "even when the file lists it"
-        );
+        assert!(!architecture_excluded(&c, "clip"), "even when the file lists it");
         assert!(!architecture_excluded(&c, "CLIP"));
         assert!(architecture_excluded(&c, "dflash"));
         let mut clip = repo("o/m");
-        clip.gguf = Some(GgufInfo {
-            architecture: Some("clip".into()),
-            ..GgufInfo::default()
-        });
+        clip.gguf = Some(GgufInfo { architecture: Some("clip".into()), ..GgufInfo::default() });
         assert_eq!(prefilter(&c, &clip), Ok(()));
     }
 
     #[test]
     fn the_curated_file_of_this_repository_reads_and_pins_each_model_once() {
-        let text =
-            std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/curated.toml")).unwrap();
+        let text = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/curated.toml")).unwrap();
         let curated = Curated::parse(&text).expect("the file the nightly run reads must parse");
         assert_eq!(curated.max_models, 300);
         let mut seen = std::collections::HashSet::new();
@@ -384,11 +339,7 @@ mod tests {
             assert!(split_id(id).is_some(), "{id} is not owner/name");
             assert!(seen.insert(id.to_lowercase()), "{id} is pinned twice");
         }
-        assert!(
-            curated.pinned.len() >= 100,
-            "the pinned models are read: {}",
-            curated.pinned.len()
-        );
+        assert!(curated.pinned.len() >= 100, "the pinned models are read: {}", curated.pinned.len());
     }
 
     #[test]
@@ -405,10 +356,7 @@ mod tests {
     fn a_misspelt_key_in_curated_toml_is_an_error_and_an_empty_file_is_the_defaults() {
         assert!(Curated::parse("max_model = 5").is_err());
         let c = Curated::parse("").unwrap();
-        assert_eq!(
-            (c.max_models, c.max_candidates, c.max_list_pages),
-            (300, 900, 5)
-        );
+        assert_eq!((c.max_models, c.max_candidates, c.max_list_pages), (300, 900, 5));
         assert!(Curated::parse("max_models = 'many'").is_err());
     }
 }

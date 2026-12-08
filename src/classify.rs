@@ -45,17 +45,10 @@ pub const UNCENSORED: &str = "uncensored";
 pub const MOE: &str = "moe";
 
 use crate::hf::Hf;
-use std::sync::Mutex;
 use std::collections::HashMap;
+use std::sync::Mutex;
 
-const CODE_TAGS: &[&str] = &[
-    "code",
-    "coding",
-    "coder",
-    "code-generation",
-    "code-assistant",
-    "programming",
-];
+const CODE_TAGS: &[&str] = &["code", "coding", "coder", "code-generation", "code-assistant", "programming"];
 const CODE_WORDS: &[&str] = &[
     "coder",
     "coding",
@@ -70,14 +63,8 @@ const CODE_WORDS: &[&str] = &[
     "codeqwen",
     "codegeex",
 ];
-const TOOL_TAGS: &[&str] = &[
-    "function-calling",
-    "function_calling",
-    "tool-use",
-    "tool_use",
-    "tool-calling",
-    "tool_calling",
-];
+const TOOL_TAGS: &[&str] =
+    &["function-calling", "function_calling", "tool-use", "tool_use", "tool-calling", "tool_calling"];
 const AGENT_TAGS: &[&str] = &["agent", "agents", "agentic"];
 const AUDIO_TAGS: &[&str] = &["audio", "speech", "audio-text-to-text", "omni"];
 const AUDIO_PIPELINES: &[&str] = &["audio-text-to-text", "any-to-any"];
@@ -100,15 +87,23 @@ fn active_size(word: &str, next: Option<&str>) -> bool {
     }
     match rest.strip_suffix('b') {
         Some(digits) => !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit()),
-        None => rest.chars().all(|c| c.is_ascii_digit())
-            && next.is_some_and(|n| n.len() > 1 && n.ends_with('b') && n[..n.len() - 1].chars().all(|c| c.is_ascii_digit())),
+        None => {
+            rest.chars().all(|c| c.is_ascii_digit())
+                && next.is_some_and(|n| {
+                    n.len() > 1 && n.ends_with('b') && n[..n.len() - 1].chars().all(|c| c.is_ascii_digit())
+                })
+        }
     }
 }
 
 /// Whether a GGUF architecture (`general.architecture`) is a mixture of experts.
 pub fn architecture_is_moe(architecture: &str) -> bool {
     let a = architecture.to_lowercase();
-    a.contains("moe") || matches!(a.as_str(), "gpt-oss" | "gptoss" | "deepseek2" | "deepseek3" | "dbrx" | "arctic" | "jamba" | "llama4")
+    a.contains("moe")
+        || matches!(
+            a.as_str(),
+            "gpt-oss" | "gptoss" | "deepseek2" | "deepseek3" | "dbrx" | "arctic" | "jamba" | "llama4"
+        )
 }
 
 /// Whether an MLX configuration (`config.json`, or its `text_config`) has more than one expert.
@@ -185,11 +180,7 @@ pub struct Signals<'a> {
 
 /// Whole words of a name: `Qwen3-Coder-30B` gives `qwen3`, `coder`, `30b`; `encoder` stays one word.
 fn words(name: &str) -> Vec<String> {
-    name.to_lowercase()
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|w| !w.is_empty())
-        .map(str::to_string)
-        .collect()
+    name.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_string).collect()
 }
 
 /// The names that count for a repository: its own and those of the models it was made from.
@@ -205,8 +196,7 @@ fn names(signals: &Signals) -> Vec<String> {
 }
 
 fn has_tag(tags: &[String], wanted: &[&str]) -> bool {
-    tags.iter()
-        .any(|t| wanted.contains(&t.to_lowercase().as_str()))
+    tags.iter().any(|t| wanted.contains(&t.to_lowercase().as_str()))
 }
 
 /// Whether a README puts its model forward for agents and tool use.
@@ -245,10 +235,7 @@ impl MakerClaims {
 
 fn mentions(readme: &str) -> usize {
     let lower = readme.to_lowercase();
-    README_PHRASES
-        .iter()
-        .map(|phrase| lower.matches(phrase).count())
-        .sum()
+    README_PHRASES.iter().map(|phrase| lower.matches(phrase).count()).sum()
 }
 
 /// Sorted, without repeats, so the file does not change when nothing else did.
@@ -261,16 +248,10 @@ pub fn capabilities(signals: &Signals) -> Vec<String> {
         let pipeline = signals.pipeline_tag.map(str::to_lowercase);
         let in_pipelines = |list: &[&str]| pipeline.as_deref().is_some_and(|p| list.contains(&p));
         let in_names = |list: &[&str]| names.iter().any(|w| list.contains(&w.as_str()));
-        if has_tag(signals.tags, AUDIO_TAGS)
-            || in_pipelines(AUDIO_PIPELINES)
-            || in_names(AUDIO_WORDS)
-        {
+        if has_tag(signals.tags, AUDIO_TAGS) || in_pipelines(AUDIO_PIPELINES) || in_names(AUDIO_WORDS) {
             found.push(AUDIO);
         }
-        if has_tag(signals.tags, VIDEO_TAGS)
-            || in_pipelines(VIDEO_PIPELINES)
-            || in_names(VIDEO_WORDS)
-        {
+        if has_tag(signals.tags, VIDEO_TAGS) || in_pipelines(VIDEO_PIPELINES) || in_names(VIDEO_WORDS) {
             found.push(VIDEO);
         }
     }
@@ -323,13 +304,7 @@ mod tests {
         list.iter().map(|t| t.to_string()).collect()
     }
 
-    fn of(
-        id: &str,
-        tags: &[String],
-        tools: Option<bool>,
-        projector: bool,
-        readme: Option<&str>,
-    ) -> Vec<String> {
+    fn of(id: &str, tags: &[String], tools: Option<bool>, projector: bool, readme: Option<&str>) -> Vec<String> {
         in_pipeline(id, tags, None, tools, projector, readme)
     }
 
@@ -357,8 +332,17 @@ mod tests {
     #[test]
     fn a_mixture_of_experts_is_read_from_its_configuration_and_else_from_its_names() {
         let moe = |id: &str, tags: &[String], experts: Option<bool>| {
-            capabilities(&Signals { id, tags, pipeline_tag: None, tools: None, has_projector: false, readme: None, maker_says_agent: false, experts })
-                .contains(&MOE.to_string())
+            capabilities(&Signals {
+                id,
+                tags,
+                pipeline_tag: None,
+                tools: None,
+                has_projector: false,
+                readme: None,
+                maker_says_agent: false,
+                experts,
+            })
+            .contains(&MOE.to_string())
         };
         // By the name: an active size, a word, the gpt-oss family, the model it was made from.
         assert!(moe("o/Ornith-1.5-35B-A3B-MLX-4bit", &[], None));
@@ -403,7 +387,10 @@ mod tests {
             assert_eq!(of(id, &[], Some(false), false, None), [UNCENSORED], "{id}");
         }
         // A mixture of experts (`A4B`) besides.
-        assert_eq!(of("o/gemma-4-26B-A4B-it-uncensored-heretic-ara-MLX-8bit", &[], Some(false), false, None), [MOE, UNCENSORED]);
+        assert_eq!(
+            of("o/gemma-4-26B-A4B-it-uncensored-heretic-ara-MLX-8bit", &[], Some(false), false, None),
+            [MOE, UNCENSORED]
+        );
         assert_eq!(of("o/m", &tags(&["Abliterated"]), Some(false), false, None), [UNCENSORED]);
         let quantized = tags(&["base_model:huihui-ai/Huihui-Qwen3-8B-abliterated-v2"]);
         assert_eq!(of("conv/Qwen3-8B-4bit", &quantized, Some(false), false, None), [UNCENSORED]);
@@ -432,82 +419,34 @@ mod tests {
     #[test]
     fn code_is_read_from_whole_words_of_the_name_and_never_from_part_of_one() {
         assert_eq!(
-            of(
-                "o/Qwen3-Coder-30B-A3B-Instruct-GGUF",
-                &[],
-                Some(false),
-                false,
-                None
-            ),
+            of("o/Qwen3-Coder-30B-A3B-Instruct-GGUF", &[], Some(false), false, None),
             // `A3B`: a mixture of experts besides.
             [CODE, MOE]
         );
-        assert_eq!(
-            of("o/Devstral-Small-GGUF", &[], Some(false), false, None),
-            [CODE]
-        );
-        assert_eq!(
-            of("o/CodeLlama-7b-GGUF", &[], Some(false), false, None),
-            [CODE]
-        );
-        assert_eq!(
-            of("o/Opus-Code-Distill-GGUF", &[], Some(false), false, None),
-            [CODE]
-        );
-        for not_code in [
-            "o/bert-encoder-GGUF",
-            "o/decoder-only-7b-GGUF",
-            "o/Barcode-reader-GGUF",
-            "o/Recode-GGUF",
-        ] {
-            assert!(
-                of(not_code, &[], Some(false), false, None).is_empty(),
-                "{not_code}"
-            );
+        assert_eq!(of("o/Devstral-Small-GGUF", &[], Some(false), false, None), [CODE]);
+        assert_eq!(of("o/CodeLlama-7b-GGUF", &[], Some(false), false, None), [CODE]);
+        assert_eq!(of("o/Opus-Code-Distill-GGUF", &[], Some(false), false, None), [CODE]);
+        for not_code in ["o/bert-encoder-GGUF", "o/decoder-only-7b-GGUF", "o/Barcode-reader-GGUF", "o/Recode-GGUF"] {
+            assert!(of(not_code, &[], Some(false), false, None).is_empty(), "{not_code}");
         }
     }
 
     #[test]
     fn code_is_also_read_from_the_tags_and_from_the_model_it_was_made_from() {
-        assert_eq!(
-            of("o/m", &tags(&["coding"]), Some(false), false, None),
-            [CODE]
-        );
-        assert_eq!(
-            of("o/m", &tags(&["Code-Generation"]), Some(false), false, None),
-            [CODE]
-        );
-        let from_coder = tags(&[
-            "gguf",
-            "base_model:quantized:Qwen/Qwen2.5-Coder-7B-Instruct",
-        ]);
-        assert_eq!(
-            of("o/neutral-name-GGUF", &from_coder, Some(false), false, None),
-            [CODE]
-        );
+        assert_eq!(of("o/m", &tags(&["coding"]), Some(false), false, None), [CODE]);
+        assert_eq!(of("o/m", &tags(&["Code-Generation"]), Some(false), false, None), [CODE]);
+        let from_coder = tags(&["gguf", "base_model:quantized:Qwen/Qwen2.5-Coder-7B-Instruct"]);
+        assert_eq!(of("o/neutral-name-GGUF", &from_coder, Some(false), false, None), [CODE]);
     }
 
     #[test]
     fn an_agent_is_one_put_forward_for_agents_by_tag_name_or_readme_and_able_to_take_tools() {
-        assert_eq!(
-            of("o/m", &tags(&["agentic"]), Some(true), false, None),
-            [AGENT, TOOLS]
-        );
-        assert_eq!(
-            of("o/Some-Agent-8B", &[], Some(true), false, None),
-            [AGENT, TOOLS]
-        );
+        assert_eq!(of("o/m", &tags(&["agentic"]), Some(true), false, None), [AGENT, TOOLS]);
+        assert_eq!(of("o/Some-Agent-8B", &[], Some(true), false, None), [AGENT, TOOLS]);
         let three = "An agent model. It does tool calling well. Built for agents.";
-        assert_eq!(
-            of("o/m", &[], Some(true), false, Some(three)),
-            [AGENT, TOOLS]
-        );
+        assert_eq!(of("o/m", &[], Some(true), false, Some(three)), [AGENT, TOOLS]);
         let two = "A chat model with tool calling, good for one agent task.";
-        assert_eq!(
-            of("o/m", &[], Some(true), false, Some(two)),
-            [TOOLS],
-            "two mentions are not enough"
-        );
+        assert_eq!(of("o/m", &[], Some(true), false, Some(two)), [TOOLS], "two mentions are not enough");
     }
 
     #[test]
@@ -528,40 +467,18 @@ mod tests {
 
     #[test]
     fn a_model_whose_template_takes_no_tools_is_no_agent_whatever_its_tags_say() {
-        assert!(
-            of(
-                "o/m",
-                &tags(&["agentic", "function-calling"]),
-                Some(false),
-                false,
-                None
-            )
-            .is_empty()
-        );
+        assert!(of("o/m", &tags(&["agentic", "function-calling"]), Some(false), false, None).is_empty());
     }
 
     #[test]
     fn when_the_template_is_unknown_an_explicit_tag_stands_in_for_it() {
-        assert_eq!(
-            of("o/m", &tags(&["function-calling"]), None, true, None),
-            [AGENT, TOOLS, VISION]
-        );
-        assert_eq!(
-            of("o/m", &[], None, true, None),
-            [VISION],
-            "no tag, no claim"
-        );
+        assert_eq!(of("o/m", &tags(&["function-calling"]), None, true, None), [AGENT, TOOLS, VISION]);
+        assert_eq!(of("o/m", &[], None, true, None), [VISION], "no tag, no claim");
     }
 
     #[test]
     fn an_agent_that_codes_is_both_flags_and_the_list_is_sorted_and_free_of_repeats() {
-        let got = of(
-            "o/Agent-Coder-GGUF",
-            &tags(&["agentic", "coding"]),
-            Some(true),
-            true,
-            None,
-        );
+        let got = of("o/Agent-Coder-GGUF", &tags(&["agentic", "coding"]), Some(true), true, None);
         assert_eq!(got, [AGENT, CODE, TOOLS, VISION]);
         let mut sorted = got.clone();
         sorted.sort();
@@ -591,9 +508,7 @@ mod tests {
             assert!(!template_takes_tools(takes_none), "{takes_none}");
         }
         // Past a comment and a plain block, a later use is still found.
-        assert!(template_takes_tools(
-            "{# tools #}{% set a = 1 %}text {%- if tools %}x{% endif %}"
-        ));
+        assert!(template_takes_tools("{# tools #}{% set a = 1 %}text {%- if tools %}x{% endif %}"));
     }
 
     // The repositories behind these cases are real ones of the catalog: Gemma 4 E2B (any-to-any with a
@@ -603,90 +518,32 @@ mod tests {
     fn a_model_takes_sound_and_moving_pictures_in_only_with_a_projector_and_a_label_that_says_so() {
         let any = Some("any-to-any");
         assert_eq!(
-            in_pipeline(
-                "ggml-org/gemma-4-E2B-it-GGUF",
-                &[],
-                any,
-                Some(true),
-                true,
-                None
-            ),
+            in_pipeline("ggml-org/gemma-4-E2B-it-GGUF", &[], any, Some(true), true, None),
             [AUDIO, TOOLS, VISION]
         );
         assert_eq!(
-            in_pipeline(
-                "l/LFM3-Audio-2B-GGUF",
-                &tags(&["audio", "speech"]),
-                None,
-                Some(true),
-                true,
-                None
-            ),
+            in_pipeline("l/LFM3-Audio-2B-GGUF", &tags(&["audio", "speech"]), None, Some(true), true, None),
             [AUDIO, TOOLS, VISION]
         );
         let base = tags(&["base_model:quantized:Qwen/Qwen2.5-Omni-7B"]);
         assert_eq!(
-            in_pipeline(
-                "ggml-org/Qwen2.5-Omni-7B-GGUF",
-                &base,
-                any,
-                Some(true),
-                true,
-                None
-            ),
+            in_pipeline("ggml-org/Qwen2.5-Omni-7B-GGUF", &base, any, Some(true), true, None),
             [AUDIO, TOOLS, VIDEO, VISION],
             "omni takes every kind of input"
         );
         assert_eq!(
-            in_pipeline(
-                "o/Clips-GGUF",
-                &[],
-                Some("video-text-to-text"),
-                Some(true),
-                true,
-                None
-            ),
+            in_pipeline("o/Clips-GGUF", &[], Some("video-text-to-text"), Some(true), true, None),
             [TOOLS, VIDEO, VISION]
         );
         // A label with no projector is not a way to take the input in.
-        assert_eq!(
-            in_pipeline(
-                "o/Tagged-GGUF",
-                &tags(&["audio", "video"]),
-                any,
-                Some(true),
-                false,
-                None
-            ),
-            [TOOLS]
-        );
+        assert_eq!(in_pipeline("o/Tagged-GGUF", &tags(&["audio", "video"]), any, Some(true), false, None), [TOOLS]);
         // A projector with no label says only that the model sees.
         assert_eq!(
-            in_pipeline(
-                "o/Vision-GGUF",
-                &[],
-                Some("image-text-to-text"),
-                Some(true),
-                true,
-                None
-            ),
+            in_pipeline("o/Vision-GGUF", &[], Some("image-text-to-text"), Some(true), true, None),
             [TOOLS, VISION]
         );
         // `audio` has to be a whole word of the name: a model about audiobooks is not one.
-        assert_eq!(
-            in_pipeline(
-                "o/Audiobook-Writer-GGUF",
-                &[],
-                None,
-                Some(false),
-                true,
-                None
-            ),
-            [VISION]
-        );
-        assert_eq!(
-            in_pipeline("o/Voxtral-Mini-GGUF", &[], None, Some(false), true, None),
-            [AUDIO, VISION]
-        );
+        assert_eq!(in_pipeline("o/Audiobook-Writer-GGUF", &[], None, Some(false), true, None), [VISION]);
+        assert_eq!(in_pipeline("o/Voxtral-Mini-GGUF", &[], None, Some(false), true, None), [AUDIO, VISION]);
     }
 }

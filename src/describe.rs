@@ -171,11 +171,9 @@ fn starts_like_structure(block: &str) -> bool {
         return true;
     }
     let lower = b.to_ascii_lowercase();
-    [
-        "<table", "<tr", "<td", "<details", "<summary", "<pre", "<code", "<style", "<script",
-    ]
-    .iter()
-    .any(|tag| lower.starts_with(tag))
+    ["<table", "<tr", "<td", "<details", "<summary", "<pre", "<code", "<style", "<script"]
+        .iter()
+        .any(|tag| lower.starts_with(tag))
 }
 
 /// Mostly capital letters: a notice or a plea, not a statement about a model.
@@ -228,9 +226,7 @@ fn prose(block: &str) -> Option<String> {
         return None;
     }
     let text = clean(block);
-    let text = text
-        .trim_start_matches(|c: char| !c.is_alphanumeric())
-        .to_string();
+    let text = text.trim_start_matches(|c: char| !c.is_alphanumeric()).to_string();
     let chars = text.chars().count();
     let weight = weight_of(&text);
     if chars < MIN_CHARS || weight < MIN_WEIGHT || text.ends_with(':') {
@@ -256,12 +252,7 @@ fn prose(block: &str) -> Option<String> {
 }
 
 /// The openings of the sentences [`base_model_note`] writes, so a note can be told from a README's words.
-const NOTE_PREFIXES: [&str; 4] = [
-    "Quantized build of ",
-    "Fine-tune of ",
-    "Merge that includes ",
-    "Based on ",
-];
+const NOTE_PREFIXES: [&str; 4] = ["Quantized build of ", "Fine-tune of ", "Merge that includes ", "Based on "];
 
 /// Whether `text` is one of the sentences [`base_model_note`] writes.
 pub fn is_note(text: &str) -> bool {
@@ -272,25 +263,17 @@ pub fn is_note(text: &str) -> bool {
 /// line option (`--chat-template-kwargs`), or points at something "below" or "above" says how to use
 /// or find something, not what the model is.
 fn names_a_file_or_a_command_or_points_around(text: &str, lower: &str) -> bool {
-    if text.split_whitespace().next().is_some_and(|first| {
-        first
-            .to_lowercase()
-            .trim_end_matches([',', ':', ';'])
-            .ends_with(".gguf")
-    }) {
+    if text
+        .split_whitespace()
+        .next()
+        .is_some_and(|first| first.to_lowercase().trim_end_matches([',', ':', ';']).ends_with(".gguf"))
+    {
         return true;
     }
-    if text.match_indices(" --").any(|(at, _)| {
-        text[at + 3..]
-            .chars()
-            .next()
-            .is_some_and(|c| c.is_ascii_alphabetic())
-    }) {
+    if text.match_indices(" --").any(|(at, _)| text[at + 3..].chars().next().is_some_and(|c| c.is_ascii_alphabetic())) {
         return true;
     }
-    lower
-        .split(|c: char| !c.is_alphanumeric())
-        .any(|word| word == "below" || word == "above")
+    lower.split(|c: char| !c.is_alphanumeric()).any(|word| word == "below" || word == "above")
 }
 
 /// What the tags say a repository was made from: `base_model:quantized:owner/name`.
@@ -301,10 +284,7 @@ pub fn base_model(tags: &[String]) -> Option<String> {
     ["base_model:quantized:", "base_model:finetune:", "base_model:merge:", "base_model:"]
         .iter()
         .find_map(|prefix| {
-            tags.iter().find_map(|t| {
-                t.strip_prefix(prefix)
-                    .filter(|rest| crate::model::is_repo_id(rest))
-            })
+            tags.iter().find_map(|t| t.strip_prefix(prefix).filter(|rest| crate::model::is_repo_id(rest)))
         })
         .map(str::to_string)
 }
@@ -318,12 +298,8 @@ pub fn quantized_from(tags: &[String]) -> Option<String> {
 }
 
 pub fn base_model_note(tags: &[String]) -> Option<String> {
-    let of = |prefix: &str| {
-        tags.iter().find_map(|t| {
-            t.strip_prefix(prefix)
-                .filter(|rest| crate::model::is_repo_id(rest))
-        })
-    };
+    let of =
+        |prefix: &str| tags.iter().find_map(|t| t.strip_prefix(prefix).filter(|rest| crate::model::is_repo_id(rest)));
     if let Some(base) = of("base_model:quantized:") {
         return Some(format!("{}{base}.", NOTE_PREFIXES[0]));
     }
@@ -335,23 +311,13 @@ pub fn base_model_note(tags: &[String]) -> Option<String> {
     }
     // A plain `base_model:owner/name`, but not one of the typed forms with a second colon.
     tags.iter()
-        .find_map(|t| {
-            t.strip_prefix("base_model:")
-                .filter(|rest| crate::model::is_repo_id(rest))
-        })
+        .find_map(|t| t.strip_prefix("base_model:").filter(|rest| crate::model::is_repo_id(rest)))
         .map(|base| format!("{}{base}.", NOTE_PREFIXES[3]))
 }
 
 /// What a README says of a build for a big-endian machine (IBM Z, `s390x`): files whose bytes are swapped
 /// do not load on a little-endian one, which every Mac is.
-const BIG_ENDIAN_WORDS: [&str; 6] = [
-    "byte-swapped",
-    "byte swapped",
-    "big-endian",
-    "big endian",
-    "s390x",
-    "linuxone",
-];
+const BIG_ENDIAN_WORDS: [&str; 6] = ["byte-swapped", "byte swapped", "big-endian", "big endian", "s390x", "linuxone"];
 
 /// How much of the README is read for [`is_big_endian_build`]: where a repository says what its files are.
 const README_HEAD: usize = 2_000;
@@ -365,11 +331,7 @@ pub fn is_big_endian_build(repo_id: &str, readme: &str) -> bool {
     if !name.split(['-', '_', '.']).any(|word| word == "be") {
         return false;
     }
-    let head: String = readme
-        .chars()
-        .take(README_HEAD)
-        .collect::<String>()
-        .to_lowercase();
+    let head: String = readme.chars().take(README_HEAD).collect::<String>().to_lowercase();
     BIG_ENDIAN_WORDS.iter().any(|w| head.contains(w)) || head.contains("ibm z")
 }
 
@@ -377,10 +339,7 @@ pub fn is_big_endian_build(repo_id: &str, readme: &str) -> bool {
 fn clean(block: &str) -> String {
     let linked = strip_links(block);
     let untagged = strip_tags(&linked);
-    let text = untagged
-        .replace("**", "")
-        .replace("__", "")
-        .replace(['`', '*'], "");
+    let text = untagged.replace("**", "").replace("__", "").replace(['`', '*'], "");
     // An entity can name a tag (`&lt;script&gt;`) or a character that cannot be seen (`&#x202E;`, which
     // reverses the text after it, `&#0;`): both are dealt with after the decoding.
     let text = strip_tags(&decode_entities(&text));
@@ -403,9 +362,7 @@ pub fn label(text: &str) -> Option<String> {
     let text = text.trim();
     (!text.is_empty()
         && text.chars().count() <= 100
-        && !text
-            .chars()
-            .any(|c| is_hidden(c) || c.is_whitespace() && c != ' '))
+        && !text.chars().any(|c| is_hidden(c) || c.is_whitespace() && c != ' '))
     .then(|| text.to_string())
 }
 
@@ -463,10 +420,8 @@ fn strip_tags(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut i = 0;
     while i < chars.len() {
-        let opens_tag = chars[i] == '<'
-            && chars
-                .get(i + 1)
-                .is_some_and(|c| c.is_ascii_alphabetic() || *c == '/' || *c == '!');
+        let opens_tag =
+            chars[i] == '<' && chars.get(i + 1).is_some_and(|c| c.is_ascii_alphabetic() || *c == '/' || *c == '!');
         if opens_tag {
             match chars[i..].iter().position(|c| *c == '>') {
                 Some(close) => {
@@ -584,10 +539,7 @@ mod tests {
     use super::*;
 
     fn fixture(name: &str) -> String {
-        let path = format!(
-            "{}/tests/fixtures/{name}/readme.md",
-            env!("CARGO_MANIFEST_DIR")
-        );
+        let path = format!("{}/tests/fixtures/{name}/readme.md", env!("CARGO_MANIFEST_DIR"));
         std::fs::read_to_string(path).unwrap()
     }
 
@@ -645,11 +597,7 @@ mod tests {
     fn a_readme_without_prose_gives_nothing() {
         assert_eq!(description(""), "");
         assert_eq!(description("# Only\n\n![x](y)\n\n| a | b |\n"), "");
-        assert_eq!(
-            description("---\nlicense: mit\n"),
-            "",
-            "an unclosed header is not a description either"
-        );
+        assert_eq!(description("---\nlicense: mit\n"), "", "an unclosed header is not a description either");
         assert_eq!(description("too short"), "");
     }
 
@@ -670,10 +618,7 @@ mod tests {
         let no_stops = "слово ".repeat(80);
         let cut = shorten(no_stops.trim(), 100);
         assert!(cut.ends_with('…') && cut.chars().count() <= 101, "{cut}");
-        assert!(
-            cut.trim_end_matches('…').ends_with("слово"),
-            "cut at a word: {cut}"
-        );
+        assert!(cut.trim_end_matches('…').ends_with("слово"), "cut at a word: {cut}");
 
         let han = "字".repeat(400);
         let cut = shorten(&han, 280);
@@ -707,21 +652,13 @@ mod tests {
             description(readme),
             "A small multilingual model that translates between thirty languages with a short context."
         );
-        assert!(!is_shouting(
-            "A model with a few CAPS in an otherwise ordinary sentence of words."
-        ));
+        assert!(!is_shouting("A model with a few CAPS in an otherwise ordinary sentence of words."));
         assert!(!is_shouting("SHORT"), "too little to judge");
         let headline_over_prose = "I HAVE REACHED HUGGING FACE'S FREE STORAGE LIMIT \u{26A0}\u{1F6A8} I can no longer upload new \
             models unless I can cover the cost of additional storage. I host many free models as an independent contributor.";
         assert!(is_shouting(headline_over_prose));
-        assert!(!is_shouting(
-            "The NVIDIA Nemotron model is a small language model post-trained by the team."
-        ));
-        assert_eq!(
-            description(headline_over_prose),
-            "",
-            "nothing else in that README to describe"
-        );
+        assert!(!is_shouting("The NVIDIA Nemotron model is a small language model post-trained by the team."));
+        assert_eq!(description(headline_over_prose), "", "nothing else in that README to describe");
     }
 
     #[test]
@@ -753,9 +690,7 @@ mod tests {
         ];
         for case in cases {
             assert_eq!(
-                description(&format!(
-                    "{case}\n\nA small model that is made for careful answers to maths questions."
-                )),
+                description(&format!("{case}\n\nA small model that is made for careful answers to maths questions.")),
                 "A small model that is made for careful answers to maths questions.",
                 "{case}"
             );
@@ -781,10 +716,7 @@ mod tests {
             description(slogan),
             "A routing layer that sends each request to the model that suits it best and the price you set."
         );
-        assert_eq!(
-            first_sentence("Qwen3.8 is new. It is good."),
-            "Qwen3.8 is new."
-        );
+        assert_eq!(first_sentence("Qwen3.8 is new. It is good."), "Qwen3.8 is new.");
         assert_eq!(first_sentence("no stop at all"), "no stop at all");
         assert_eq!(first_sentence("模型很好。第二句"), "模型很好。");
     }
@@ -793,10 +725,7 @@ mod tests {
     fn a_paragraph_is_not_glued_to_the_list_that_follows_it_without_a_blank_line() {
         let readme = "A compact instruction model for chat and coding with a long context window.\n\
             - Type: Causal Language Models\n- Parameters: 4B\n\nMore text that is not wanted here at all.";
-        assert_eq!(
-            description(readme),
-            "A compact instruction model for chat and coding with a long context window."
-        );
+        assert_eq!(description(readme), "A compact instruction model for chat and coding with a long context window.");
         let introduces = "This repository holds the instruction-tuned model, which has these features:\n\
             - Type: Causal Language Models\n- Parameters: 4B\n\n\
             A second paragraph that says the model is good at long documents and code.";
@@ -809,12 +738,7 @@ mod tests {
 
     #[test]
     fn a_note_is_told_from_a_readme_sentence() {
-        for tags in [
-            "base_model:quantized:o/b",
-            "base_model:finetune:o/b",
-            "base_model:merge:o/b",
-            "base_model:o/b",
-        ] {
+        for tags in ["base_model:quantized:o/b", "base_model:finetune:o/b", "base_model:merge:o/b", "base_model:o/b"] {
             let note = base_model_note(&[tags.to_string()]).unwrap();
             assert!(is_note(&note), "{note}");
         }
@@ -833,14 +757,8 @@ mod tests {
 
     #[test]
     fn entities_become_their_characters_and_unknown_ones_stay() {
-        assert_eq!(
-            decode_entities("a &mdash; b &amp; c &#8212; d &#x2014; e &lt;f&gt;"),
-            "a — b & c — d — e <f>"
-        );
-        assert_eq!(
-            decode_entities("R&D and &unknown; &#99999999; &"),
-            "R&D and &unknown; &#99999999; &"
-        );
+        assert_eq!(decode_entities("a &mdash; b &amp; c &#8212; d &#x2014; e &lt;f&gt;"), "a — b & c — d — e <f>");
+        assert_eq!(decode_entities("R&D and &unknown; &#99999999; &"), "R&D and &unknown; &#99999999; &");
         assert_eq!(decode_entities("tail &amp"), "tail &amp");
     }
 
@@ -848,12 +766,7 @@ mod tests {
     fn the_base_model_is_named_from_the_tags_the_typed_ones_first() {
         let tags = |list: &[&str]| list.iter().map(|t| t.to_string()).collect::<Vec<_>>();
         assert_eq!(
-            base_model_note(&tags(&[
-                "gguf",
-                "base_model:org/Base-7B",
-                "base_model:quantized:org/Base-7B"
-            ]))
-            .as_deref(),
+            base_model_note(&tags(&["gguf", "base_model:org/Base-7B", "base_model:quantized:org/Base-7B"])).as_deref(),
             Some("Quantized build of org/Base-7B.")
         );
         assert_eq!(
@@ -864,20 +777,10 @@ mod tests {
             base_model_note(&tags(&["base_model:merge:org/Base-7B"])).as_deref(),
             Some("Merge that includes org/Base-7B.")
         );
-        assert_eq!(
-            base_model_note(&tags(&["base_model:org/Base-7B"])).as_deref(),
-            Some("Based on org/Base-7B.")
-        );
-        assert_eq!(
-            base_model_note(&tags(&["base_model:adapter:org/Base-7B"])),
-            None,
-            "an adapter is not a base"
-        );
+        assert_eq!(base_model_note(&tags(&["base_model:org/Base-7B"])).as_deref(), Some("Based on org/Base-7B."));
+        assert_eq!(base_model_note(&tags(&["base_model:adapter:org/Base-7B"])), None, "an adapter is not a base");
         assert_eq!(base_model_note(&tags(&["gguf", "conversational"])), None);
-        assert_eq!(
-            base_model_note(&tags(&["base_model:quantized:no-owner"])),
-            None
-        );
+        assert_eq!(base_model_note(&tags(&["base_model:quantized:no-owner"])), None);
     }
 
     #[test]
@@ -886,18 +789,12 @@ mod tests {
             let text = description(&fixture(name));
             eprintln!("{name}: {text}");
             assert!(
-                !text.contains("](")
-                    && !text.contains('<')
-                    && !text.contains('|')
-                    && !text.contains("&mdash;"),
+                !text.contains("](") && !text.contains('<') && !text.contains('|') && !text.contains("&mdash;"),
                 "{name}: {text}"
             );
             assert!(text.chars().count() <= 281, "{name}");
             let lower = text.to_lowercase();
-            assert!(
-                text.is_empty() || ABOUT_A_MODEL.iter().any(|w| lower.contains(w)),
-                "{name}: {text}"
-            );
+            assert!(text.is_empty() || ABOUT_A_MODEL.iter().any(|w| lower.contains(w)), "{name}: {text}");
             assert!(
                 !lower.starts_with("join")
                     && !lower.starts_with("hugging face")
@@ -920,11 +817,7 @@ mod tests {
         let started = std::time::Instant::now();
         let out = clean(&text);
         assert!(!out.is_empty());
-        assert!(
-            started.elapsed() < std::time::Duration::from_secs(20),
-            "took {:?}",
-            started.elapsed()
-        );
+        assert!(started.elapsed() < std::time::Duration::from_secs(20), "took {:?}", started.elapsed());
     }
 
     #[test]
@@ -932,28 +825,15 @@ mod tests {
         let text = "[".repeat(60_000);
         let started = std::time::Instant::now();
         assert_eq!(clean(&text).len(), 60_000);
-        assert!(
-            started.elapsed() < std::time::Duration::from_secs(20),
-            "took {:?}",
-            started.elapsed()
-        );
+        assert!(started.elapsed() < std::time::Duration::from_secs(20), "took {:?}", started.elapsed());
     }
 
     #[test]
     fn a_character_that_cannot_be_seen_and_a_tag_named_by_an_entity_do_not_reach_the_description() {
-        assert_eq!(
-            clean("a &#x202E;reversed&#0; model &#x200B;here"),
-            "a reversed model here"
-        );
+        assert_eq!(clean("a &#x202E;reversed&#0; model &#x200B;here"), "a reversed model here");
         assert_eq!(clean("ends \u{202E}here\u{FEFF}"), "ends here");
-        assert_eq!(
-            clean("fast &lt;script&gt;alert(1)&lt;/script&gt; model"),
-            "fast alert(1) model"
-        );
-        assert_eq!(
-            clean("keeps &amp; and a < b and 5 > 3"),
-            "keeps & and a < b and 5 > 3"
-        );
+        assert_eq!(clean("fast &lt;script&gt;alert(1)&lt;/script&gt; model"), "fast alert(1) model");
+        assert_eq!(clean("keeps &amp; and a < b and 5 > 3"), "keeps & and a < b and 5 > 3");
     }
 
     #[test]
@@ -991,16 +871,10 @@ mod tests {
     #[test]
     fn a_build_for_a_big_endian_machine_is_told_by_its_name_and_its_readme_together() {
         let readme = "---\nlicense: apache-2.0\n---\n# Granite\n\nThese models are byte-swapped to run on IBM Z & LinuxONE systems.";
-        assert!(is_big_endian_build(
-            "taronaeo/Granite-4.2-3B-BE-GGUF",
-            readme
-        ));
+        assert!(is_big_endian_build("taronaeo/Granite-4.2-3B-BE-GGUF", readme));
         assert!(is_big_endian_build("o/m_be.gguf", "Built for s390x."));
         // The name alone, the README alone, and `be` inside a word are not enough.
-        assert!(!is_big_endian_build(
-            "o/Model-BE-GGUF",
-            "A model for Belgian Dutch."
-        ));
+        assert!(!is_big_endian_build("o/Model-BE-GGUF", "A model for Belgian Dutch."));
         assert!(!is_big_endian_build("o/Model-GGUF", readme));
         assert!(!is_big_endian_build("o/Maybe-GGUF", readme));
         assert!(!is_big_endian_build("o/Model-BE-GGUF", ""));
@@ -1013,7 +887,12 @@ mod tests {
     fn the_base_model_is_the_quantized_one_then_the_fine_tuned_one_then_a_merge_then_a_plain_tag() {
         let tags = |list: &[&str]| list.iter().map(|t| t.to_string()).collect::<Vec<_>>();
         assert_eq!(
-            base_model(&tags(&["gguf", "base_model:Qwen/Qwen3.6-35B-A3B", "base_model:quantized:Qwen/Qwen3.6-35B-A3B"])).as_deref(),
+            base_model(&tags(&[
+                "gguf",
+                "base_model:Qwen/Qwen3.6-35B-A3B",
+                "base_model:quantized:Qwen/Qwen3.6-35B-A3B"
+            ]))
+            .as_deref(),
             Some("Qwen/Qwen3.6-35B-A3B")
         );
         assert_eq!(
@@ -1023,5 +902,4 @@ mod tests {
         assert_eq!(base_model(&tags(&["base_model:openai/gpt-oss-20b"])).as_deref(), Some("openai/gpt-oss-20b"));
         assert_eq!(base_model(&tags(&["base_model:not a repo", "license:mit"])), None);
     }
-
 }
