@@ -11,5 +11,6 @@ pub mod hf;
 pub mod kept;
 pub mod mlx;
 pub mod model;
+pub mod run;
 pub mod safety;
 pub mod select;

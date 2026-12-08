@@ -19,25 +19,12 @@ use crate::gguf;
 use crate::hf::{Hf, HfError, Repo};
 use crate::kept;
 use crate::model::{Catalog, FORMAT, Model, RULES};
+use crate::run::{self, Entry, keep_old};
 use crate::safety::{self, Evidence};
 use crate::select::{self, Curated, Reason};
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 
-#[derive(Debug, Default, Clone)]
-pub struct Stats {
-    pub listed: usize,
-    /// List entries that could not be read at all.
-    pub unreadable: usize,
-    /// Repositories that were looked into, that is, that got past the list's own filters.
-    pub examined: usize,
-    pub reused: usize,
-    pub fetched: usize,
-    pub kept_after_error: usize,
-    /// Entries kept after errors for [`kept::KEPT_DAYS`] days, and dropped now.
-    pub expired: usize,
-    pub failed: usize,
-    pub rejected: BTreeMap<Reason, usize>,
-}
+pub use crate::run::Stats;
 
 enum Outcome {
     Reused(Model),
@@ -50,10 +37,6 @@ enum Outcome {
     Rejected(Reason),
 }
 
-/// A paragraph that opens the README of this many repositories is a blurb, not a statement about a
-/// model.
-const SHARED_BLURB: usize = 3;
-
 pub fn build(
     hf: &dyn Hf,
     curated: &Curated,
@@ -61,29 +44,6 @@ pub fn build(
     log: &mut dyn FnMut(String),
 ) -> Result<(Catalog, Stats), HfError> {
     build_with(hf, curated, previous, previous, &kept::today(), log)
-}
-
-/// The entry of a repository that failed to read, as it stands one more night: with the day its failures began, or not at
-/// all when they began [`kept::KEPT_DAYS`] days ago.
-fn keep_old(old: &Model, today: &str, stats: &mut Stats, log: &mut dyn FnMut(String)) -> Option<Model> {
-    match kept::keep_after_error(old.failing_since.as_deref(), today) {
-        Some(since) => {
-            stats.kept_after_error += 1;
-            let mut model = old.clone();
-            model.failing_since = Some(since);
-            Some(model)
-        }
-        None => {
-            stats.expired += 1;
-            log(format!(
-                "{}: unreadable since {}, left out after {} days",
-                old.model_name,
-                old.failing_since.as_deref().unwrap_or("?"),
-                kept::KEPT_DAYS
-            ));
-            None
-        }
-    }
 }
 
 /// [`build`] with what it takes from outside: `previous` is what may be reused as it is (the entries the last catalog made
@@ -142,12 +102,12 @@ pub fn build_with(
                 match hf.repo(id) {
                     Ok(repo) => repo,
                     Err(e) => {
-                        log(format!("pinned {id}: {e}"));
+                        stats.read_failed(log, id, &e.to_string());
                         let key = id.to_lowercase();
                         match before.get(&key).or_else(|| last.get(&key)) {
                             Some(old) => {
                                 seen.insert(key);
-                                models.extend(keep_old(old, today, &mut stats, log));
+                                models.extend(keep_old(*old, today, &mut stats, log));
                             }
                             None => stats.failed += 1,
                         }
@@ -161,12 +121,12 @@ pub fn build_with(
             continue;
         }
         if let Err(reason) = select::prefilter(curated, &repo) {
-            note_rejected(&mut stats, log, &repo.id, reason);
+            stats.reject(log, &repo.id, reason);
             continue;
         }
         let is_pinned = pinned.contains(&key);
         if !is_pinned && let Some(reason) = curated.exclusions().popularity(&repo, today) {
-            note_rejected(&mut stats, log, &repo.id, reason);
+            stats.reject(log, &repo.id, reason);
             continue;
         }
         seen.insert(key.clone());
@@ -174,7 +134,17 @@ pub fn build_with(
         if !is_pinned {
             looked_into += 1;
         }
-        match process(hf, curated, &claims, &repo, before.get(&key).copied()) {
+        let outcome = process(hf, curated, &claims, &repo, before.get(&key).copied());
+        // A repository with neither a README nor a like says nothing of itself; a pinned one is the owner's choice.
+        let outcome = match outcome {
+            Ok(Outcome::Reused(m) | Outcome::Fetched { model: m, .. })
+                if !is_pinned && curated.exclusions().bare(!m.readme.is_empty(), m.likes) =>
+            {
+                Ok(Outcome::Rejected(Reason::Bare))
+            }
+            other => other,
+        };
+        match outcome {
             Ok(Outcome::Reused(model)) => {
                 stats.reused += 1;
                 taken += usize::from(!is_pinned);
@@ -195,13 +165,13 @@ pub fn build_with(
                 ));
                 models.push(model);
             }
-            Ok(Outcome::Rejected(reason)) => note_rejected(&mut stats, log, &repo.id, reason),
+            Ok(Outcome::Rejected(reason)) => stats.reject(log, &repo.id, reason),
             Err(e) => {
-                log(format!("{}: {e}", repo.id));
+                stats.read_failed(log, &repo.id, &e.to_string());
                 match before.get(&key).or_else(|| last.get(&key)) {
                     Some(old) => {
                         taken += usize::from(!is_pinned);
-                        models.extend(keep_old(old, today, &mut stats, log));
+                        models.extend(keep_old(*old, today, &mut stats, log));
                     }
                     None => stats.failed += 1,
                 }
@@ -210,29 +180,11 @@ pub fn build_with(
     }
 
     // An entry kept after an error was not judged by `process`.
-    models.retain(|m| {
-        let rules = curated.exclusions();
-        let id = m.repo_id();
-        let reason = if rules.names(&id) {
-            Some(Reason::ExcludedRepo)
-        } else {
-            m.safety.as_ref().and_then(|s| rules.safety(s, false))
-        };
-        if let Some(reason) = reason {
-            note_rejected(&mut stats, log, &id, reason);
-        }
-        reason.is_none()
-    });
-    drop_shared_blurbs(&mut models, &notes);
+    run::drop_excluded(&mut models, &curated.exclusions(), |_| false, &mut stats, log);
+    stats.find_missing_pins(&always, models.iter().map(Entry::name));
+    run::drop_shared_blurbs(&mut models, &notes);
     models.sort_by_key(|m| m.model_name.to_lowercase());
     Ok((Catalog { format: FORMAT, rules: RULES, models }, stats))
-}
-
-fn note_rejected(stats: &mut Stats, log: &mut dyn FnMut(String), id: &str, reason: Reason) {
-    *stats.rejected.entry(reason).or_default() += 1;
-    if reason.is_owners_choice() {
-        log(format!("{id}: left out: {}", reason.text()));
-    }
 }
 
 fn process(
@@ -395,19 +347,4 @@ fn process(
         },
         note,
     })
-}
-
-/// A description that three or more models share is replaced by what the model was made from, or by
-/// nothing. A note is never counted: many quantizations of one model rightly say the same.
-fn drop_shared_blurbs(models: &mut [Model], notes: &HashMap<String, String>) {
-    let counted = |m: &Model| !m.description.is_empty() && !describe::is_note(&m.description);
-    let mut count: HashMap<String, usize> = HashMap::new();
-    for model in models.iter().filter(|m| counted(m)) {
-        *count.entry(model.description.clone()).or_default() += 1;
-    }
-    for model in models.iter_mut().filter(|m| counted(m)) {
-        if count[&model.description] >= SHARED_BLURB {
-            model.description = notes.get(&model.repo_id().to_lowercase()).cloned().unwrap_or_default();
-        }
-    }
 }

@@ -23,11 +23,14 @@ use crate::exclusions::{Exclusions, InflatedLikes, check_repos};
 use crate::hf::{Hf, HfError, Repo, TreeEntry, encode_path};
 use crate::kept;
 use crate::model::{Health, carry, is_repo_id};
+use crate::run::{self, Entry, keep_old};
 use crate::safety::{self, Evidence, Safety};
 use crate::select::{Reason, split_id};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
+
+pub use crate::run::Stats;
 
 pub const FORMAT: u32 = 1;
 /// What tells this file from `catalog.json`: the app's MLX build reads only a file that says it.
@@ -37,14 +40,33 @@ pub const ENGINE: &str = "mlx";
 /// read (`params`, `safety`, ...) and names no change, so every entry is read once more. Version 11 reads the window an
 /// Inkling 2 states only as `text_config.model_max_length`. Version 12 offers a Qwen4 folder that keeps its vision tower with
 /// pictures (`qwen4_moe` joined `vision_model_types`). Version 13 added `min_downloads_30d` and `likes_over_downloads`; they judge the list and
-/// the entries as they stand, so no entry is read again.
-pub const RULES: u32 = 13;
+/// the entries as they stand, so no entry is read again. Version 14: `exclude_name_words` and `exclude_bare`, the same.
+pub const RULES: u32 = 14;
+
+impl Entry for MlxModel {
+    fn name(&self) -> &str {
+        &self.model_name
+    }
+    fn failing_since(&self) -> Option<&str> {
+        self.failing_since.as_deref()
+    }
+    fn set_failing_since(&mut self, since: Option<String>) {
+        self.failing_since = since;
+    }
+    fn safety(&self) -> Option<&Safety> {
+        self.safety.as_ref()
+    }
+    fn description_mut(&mut self) -> &mut String {
+        &mut self.description
+    }
+}
 
 /// What each version of [`RULES`] changed (`model::Touched`).
 pub const RULE_CHANGES: &[(u32, crate::model::Touched)] = &[
     (11, crate::model::Touched::Architectures(&["inkling2", "inkling2_loop"])),
     (12, crate::model::Touched::Architectures(&["qwen4_moe", "qwen4_moe_text"])),
     (13, crate::model::Touched::Architectures(&[])),
+    (14, crate::model::Touched::Architectures(&[])),
 ];
 
 /// Whether the weights are named in a layout the engine's port of the architecture cannot load. Inkling 2 loads from mlx-lm
@@ -91,8 +113,6 @@ fn instead_of_blurb(blurb: &str, note: Option<String>) -> String {
 const SMALL_FILE_LIMIT: u64 = 32 * 1024 * 1024;
 /// A configuration is read to be understood; more than this is not a configuration.
 const CONFIG_LIMIT: u64 = 4 * 1024 * 1024;
-/// A paragraph that opens the README of this many repositories is a blurb (as in `assemble.rs`).
-const SHARED_BLURB: usize = 3;
 
 /// What `mlx.toml` holds. An unknown key is an error.
 #[derive(Debug, Clone, Deserialize)]
@@ -124,7 +144,7 @@ pub struct MlxCurated {
     #[serde(default)]
     pub exclude_developers: Vec<String>,
     #[serde(default)]
-    pub exclude_name_contains: Vec<String>,
+    pub exclude_name_words: Vec<String>,
     /// Repositories never listed, as "owner/name" in any case: stronger than `pinned` and `[[mark]]`.
     #[serde(default)]
     pub exclude_repos: Vec<String>,
@@ -143,6 +163,9 @@ pub struct MlxCurated {
     pub min_downloads_30d: u64,
     #[serde(default)]
     pub likes_over_downloads: Option<InflatedLikes>,
+    /// Drop a model from the list with no README and no likes. Pinned and marked ones are not judged.
+    #[serde(default)]
+    pub exclude_bare: bool,
     /// The models the app's author ran in Collm: each entry's `collm` mark (`[[mark]]` in mlx.toml). A marked repository
     /// is always listed, as a pinned one is.
     #[serde(default, rename = "mark")]
@@ -296,6 +319,7 @@ impl MlxCurated {
             unverified: self.exclude_unverified,
             min_downloads_30d: self.min_downloads_30d,
             inflated_likes: self.likes_over_downloads,
+            bare: self.exclude_bare,
         }
     }
 
@@ -645,34 +669,10 @@ pub fn render(catalog: &MlxCatalog) -> String {
     out
 }
 
-#[derive(Debug, Default, Clone)]
-pub struct Stats {
-    pub listed: usize,
-    pub unreadable: usize,
-    pub examined: usize,
-    pub reused: usize,
-    pub fetched: usize,
-    pub kept_after_error: usize,
-    /// Entries kept after errors for [`kept::KEPT_DAYS`] days, and dropped now.
-    pub expired: usize,
-    /// Families whose other quantizations were carried over, not searched for.
-    pub families_carried: usize,
-    pub failed: usize,
-    pub rejected: BTreeMap<Reason, usize>,
-}
-
 enum Outcome {
     Reused(MlxModel),
     Fetched { model: MlxModel, note: Option<String> },
     Rejected(Reason),
-}
-
-/// Counts a refusal; the ones the owner's lists decide (not the repository's own shape) are also told in the log.
-fn note_rejected(stats: &mut Stats, log: &mut dyn FnMut(String), id: &str, reason: Reason) {
-    *stats.rejected.entry(reason).or_default() += 1;
-    if reason.is_owners_choice() {
-        log(format!("{id}: left out: {}", reason.text()));
-    }
 }
 
 /// How many repositories are read at once. Each read is a dozen small requests that mostly wait on the network; the
@@ -728,8 +728,7 @@ fn prefilter(curated: &MlxCurated, repo: &Repo) -> Result<(), Reason> {
     if curated.exclusions().names(&repo.id) {
         return Err(Reason::ExcludedRepo);
     }
-    let name = repo.id.to_lowercase();
-    if curated.exclude_name_contains.iter().any(|part| name.contains(&part.to_lowercase())) {
+    if crate::exclusions::name_has_words(&curated.exclude_name_words, &repo.id) {
         return Err(Reason::ExcludedName);
     }
     // What the list read from `config.json`; the file itself decides when the list says nothing.
@@ -750,38 +749,15 @@ pub fn build(
     build_with(hf, curated, previous, previous, false, &kept::today(), log)
 }
 
-/// As `assemble::keep_old`.
-fn keep_old(old: &MlxModel, today: &str, stats: &mut Stats, log: &mut dyn FnMut(String)) -> Option<MlxModel> {
-    match kept::keep_after_error(old.failing_since.as_deref(), today) {
-        Some(since) => {
-            stats.kept_after_error += 1;
-            let mut model = old.clone();
-            model.failing_since = Some(since);
-            Some(model)
-        }
-        None => {
-            stats.expired += 1;
-            log(format!(
-                "{}: unreadable since {}, left out after {} days",
-                old.model_name,
-                old.failing_since.as_deref().unwrap_or("?"),
-                kept::KEPT_DAYS
-            ));
-            None
-        }
-    }
-}
-
 /// Whether an entry of the last catalog is still one the curated lists let in (a carried sibling is not judged by a list
 /// entry, so the lists' own rules are asked again).
 fn still_allowed(curated: &MlxCurated, model: &MlxModel) -> bool {
     let Some((owner, _)) = split_id(&model.model_name) else { return false };
-    let name = model.model_name.to_lowercase();
     curated.loads(&model.architecture)
         && !curated.exclusions().names(&model.model_name)
         && curated.safety_exclusion(model).is_none()
         && !curated.exclude_developers.iter().any(|d| d.eq_ignore_ascii_case(owner))
-        && !curated.exclude_name_contains.iter().any(|part| name.contains(&part.to_lowercase()))
+        && !crate::exclusions::name_has_words(&curated.exclude_name_words, &model.model_name)
         && (curated.max_bytes == 0 || model.size <= curated.max_bytes)
 }
 
@@ -847,12 +823,12 @@ pub fn build_with(
                     match hf.mlx_repo(id) {
                         Ok(repo) => repo,
                         Err(e) => {
-                            log(format!("pinned {id}: {e}"));
+                            stats.read_failed(log, id, &e.to_string());
                             let key = id.to_lowercase();
                             match before.get(&key).or_else(|| last.get(&key)) {
                                 Some(old) => {
                                     seen.insert(key);
-                                    models.extend(keep_old(old, today, &mut stats, log));
+                                    models.extend(keep_old(*old, today, &mut stats, log));
                                 }
                                 None => stats.failed += 1,
                             }
@@ -866,12 +842,12 @@ pub fn build_with(
                 continue;
             }
             if let Err(reason) = prefilter(curated, &repo) {
-                note_rejected(&mut stats, log, &repo.id, reason);
+                stats.reject(log, &repo.id, reason);
                 continue;
             }
             let is_pinned = pinned.contains(&key);
             if !is_pinned && let Some(reason) = curated.exclusions().popularity(&repo, today) {
-                note_rejected(&mut stats, log, &repo.id, reason);
+                stats.reject(log, &repo.id, reason);
                 continue;
             }
             seen.insert(key);
@@ -893,6 +869,15 @@ pub fn build_with(
         );
         for ((repo, is_pinned), outcome) in batch.into_iter().zip(outcomes) {
             let key = repo.id.to_lowercase();
+            // As in `assemble.rs`: a listed repository with neither a README nor a like is left out.
+            let outcome = match outcome {
+                Ok(Outcome::Reused(m) | Outcome::Fetched { model: m, .. })
+                    if !is_pinned && curated.exclusions().bare(!m.readme.is_empty(), m.likes) =>
+                {
+                    Ok(Outcome::Rejected(Reason::Bare))
+                }
+                other => other,
+            };
             match outcome {
                 Ok(Outcome::Reused(model)) => {
                     stats.reused += 1;
@@ -911,13 +896,13 @@ pub fn build_with(
                     log(format!("[{place}] read {}: {} files, {} bytes", repo.id, model.files.len(), model.size));
                     models.push(model);
                 }
-                Ok(Outcome::Rejected(reason)) => note_rejected(&mut stats, log, &repo.id, reason),
+                Ok(Outcome::Rejected(reason)) => stats.reject(log, &repo.id, reason),
                 Err(e) => {
-                    log(format!("{}: {e}", repo.id));
+                    stats.read_failed(log, &repo.id, &e.to_string());
                     match before.get(&key).or_else(|| last.get(&key)) {
                         Some(old) => {
                             taken += usize::from(!is_pinned);
-                            models.extend(keep_old(old, today, &mut stats, log));
+                            models.extend(keep_old(*old, today, &mut stats, log));
                         }
                         None => stats.failed += 1,
                     }
@@ -976,7 +961,7 @@ pub fn build_with(
             }
             seen.insert(key);
             if let Err(reason) = prefilter(curated, &repo) {
-                note_rejected(&mut stats, log, &repo.id, reason);
+                stats.reject(log, &repo.id, reason);
                 continue;
             }
             candidates.push_back(repo);
@@ -1014,11 +999,11 @@ pub fn build_with(
                         ));
                         models.push(model);
                     }
-                    Ok(Outcome::Rejected(reason)) => note_rejected(&mut stats, log, &repo.id, reason),
+                    Ok(Outcome::Rejected(reason)) => stats.reject(log, &repo.id, reason),
                     Err(e) => {
-                        log(format!("{}: {e}", repo.id));
+                        stats.read_failed(log, &repo.id, &e.to_string());
                         match before.get(&key).or_else(|| last.get(&key)) {
-                            Some(old) => models.extend(keep_old(old, today, &mut stats, log)),
+                            Some(old) => models.extend(keep_old(*old, today, &mut stats, log)),
                             None => stats.failed += 1,
                         }
                     }
@@ -1028,21 +1013,10 @@ pub fn build_with(
     }
 
     // An entry kept after an error or carried over was not judged by `process`: the exclusions apply to it as well.
-    models.retain(|m| {
-        let reason = if curated.exclusions().names(&m.model_name) {
-            Some(Reason::ExcludedRepo)
-        } else {
-            curated.safety_exclusion(m)
-        };
-        match reason {
-            Some(reason) => {
-                note_rejected(&mut stats, log, &m.model_name, reason);
-                false
-            }
-            None => true,
-        }
-    });
-    drop_shared_blurbs(&mut models, &notes);
+    let marked = |id: &str| curated.marks.iter().any(|m| m.repo.eq_ignore_ascii_case(id));
+    run::drop_excluded(&mut models, &curated.exclusions(), marked, &mut stats, log);
+    stats.find_missing_pins(&always, models.iter().map(Entry::name));
+    run::drop_shared_blurbs(&mut models, &notes);
     models.sort_by_key(|m| m.model_name.to_lowercase());
     Ok((MlxCatalog { format: FORMAT, engine: ENGINE.to_string(), rules: RULES, models }, stats))
 }
@@ -1341,21 +1315,6 @@ fn process(
         },
         note,
     })
-}
-
-/// As `assemble::drop_shared_blurbs`: a description three or more models share is replaced by what the
-/// model was made from, or by nothing (a conversion's README is one text for every model it converted).
-fn drop_shared_blurbs(models: &mut [MlxModel], notes: &HashMap<String, String>) {
-    let counted = |m: &MlxModel| !m.description.is_empty() && !describe::is_note(&m.description);
-    let mut count: HashMap<String, usize> = HashMap::new();
-    for model in models.iter().filter(|m| counted(m)) {
-        *count.entry(model.description.clone()).or_default() += 1;
-    }
-    for model in models.iter_mut().filter(|m| counted(m)) {
-        if count[&model.description] >= SHARED_BLURB {
-            model.description = notes.get(&model.model_name.to_lowercase()).cloned().unwrap_or_default();
-        }
-    }
 }
 
 #[cfg(test)]
@@ -2183,7 +2142,7 @@ mod tests {
         assert_eq!(stats.families_carried, 0);
 
         // A carried sibling goes when the choices no longer let it in.
-        let narrow = MlxCurated::parse("model_types = [\"qwen3\"]\nexclude_name_contains = [\"3bit\"]\n").unwrap();
+        let narrow = MlxCurated::parse("model_types = [\"qwen3\"]\nexclude_name_words = [\"3bit\"]\n").unwrap();
         let (narrowed, _) = build(&fake, &narrow, &first.carried(false), &mut |_| {}).unwrap();
         assert_eq!(names(&narrowed), ["o/Big-4bit"]);
     }
@@ -2306,6 +2265,16 @@ mod tests {
         assert_eq!(names(&catalog), ["o/Code-4bit", "o/Half-4bit", "o/Pick-4bit", "o/Unk-4bit"]);
         assert_eq!(stats.rejected.get(&Reason::ExcludedRepo), Some(&1));
         assert!(log.iter().any(|l| l.contains("o/Clean-4bit") && l.contains("exclude_repos")), "{log:?}");
+    }
+
+    #[test]
+    fn a_pinned_repository_that_is_not_in_the_catalog_is_reported_with_why() {
+        let fake = exclusion_fake();
+        let curated = with_toml("exclude_code = true\npinned = [\"o/Code-4bit\", \"o/Clean-4bit\", \"o/Gone-4bit\"]\n");
+        let (_, stats) = build(&fake, &curated, &MlxCatalog::empty(), &mut |_| {}).unwrap();
+        let missing: Vec<&str> = stats.missing_pins.iter().map(|(id, _)| id.as_str()).collect();
+        assert_eq!(missing, ["o/Code-4bit", "o/Gone-4bit"]);
+        assert!(stats.missing_pins[0].1.contains("exclude_code"), "{:?}", stats.missing_pins);
     }
 
     #[test]

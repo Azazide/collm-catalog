@@ -150,8 +150,9 @@ pinned = [
 # Owners whose repositories are never listed.
 exclude_developers = []
 
-# Repositories whose name holds one of these, in any case, are never listed.
-exclude_name_contains = ["embed", "rerank", "lora", "whisper", "-vae"]
+# Repositories whose name has one of these as words, in any case, are never listed: "embed" finds
+# "Qwen3-Embedding", "lora" does not find "Flora".
+exclude_name_words = ["embed", "rerank", "lora", "whisper", "-vae"]
 
 # GGUF architectures that are not language models, or are only the draft half of one (speculative
 # decoding). "clip" is not listed on purpose: Hugging Face reports it for a repository whose first

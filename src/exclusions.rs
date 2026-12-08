@@ -30,6 +30,26 @@ pub struct Exclusions<'a> {
     /// A repository downloaded less than this over the last 30 days is left out; 0 is off.
     pub min_downloads_30d: u64,
     pub inflated_likes: Option<InflatedLikes>,
+    /// Leave out a repository with no README and no likes.
+    pub bare: bool,
+}
+
+fn words(text: &str) -> Vec<String> {
+    text.split(['-', '_', '.', '/', ' ']).filter(|w| !w.is_empty()).map(str::to_lowercase).collect()
+}
+
+/// Whether one of `patterns` (`exclude_name_words`) is in the repository's `owner/name` as words: the pattern's words in
+/// a row, each the start of a word of the name. "embed" finds "Qwen3-Embedding-8B"; "lora" does not find "Flora-7B",
+/// which a plain substring would.
+pub fn name_has_words(patterns: &[String], id: &str) -> bool {
+    let name = words(id);
+    patterns.iter().any(|pattern| {
+        let want = words(pattern);
+        !want.is_empty()
+            && name
+                .windows(want.len())
+                .any(|run| run.iter().zip(&want).all(|(word, part)| word.starts_with(part.as_str())))
+    })
 }
 
 /// The keys of `exclude_repos` that are not `owner/name`, as a message for `file`.
@@ -41,6 +61,12 @@ pub fn check_repos(file: &str, repos: &[String]) -> Result<(), String> {
 }
 
 impl Exclusions<'_> {
+    /// Whether a repository says nothing of itself: no README and not one like. Only for a repository the list brought
+    /// in, as [`Exclusions::popularity`].
+    pub fn bare(&self, has_readme: bool, likes: u64) -> bool {
+        self.bare && !has_readme && likes == 0
+    }
+
     /// Whether `id` is on `exclude_repos` (any case). It beats a pin and a mark.
     pub fn names(&self, id: &str) -> bool {
         self.repos.iter().any(|r| r.eq_ignore_ascii_case(id))
@@ -95,10 +121,24 @@ mod tests {
             unverified: false,
             min_downloads_30d: min,
             inflated_likes: inflated,
+            bare: false,
         }
     }
 
     const RULE: InflatedLikes = InflatedLikes { min_likes: 15, max_downloads: 2000, max_age_days: 90 };
+
+    #[test]
+    fn name_words_match_whole_words_by_their_start() {
+        let list = |p: &[&str]| p.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let pats = list(&["embed", "lora", "-vae", "mtp-draft"]);
+        assert!(name_has_words(&pats, "Qwen/Qwen3-Embedding-8B"));
+        assert!(name_has_words(&pats, "o/Model-LoRA"));
+        assert!(name_has_words(&pats, "o/flux_vae"));
+        assert!(name_has_words(&pats, "o/Qwen3.8-MTP-Draft-GGUF"));
+        assert!(!name_has_words(&pats, "o/Flora-7B"), "a word that only contains it");
+        assert!(!name_has_words(&pats, "o/MTP-Big-Draft"), "the words of a pattern are in a row");
+        assert!(!name_has_words(&list(&["", "-"]), "o/anything"), "an empty pattern finds nothing");
+    }
 
     #[test]
     fn a_threshold_of_zero_is_off_and_one_leaves_out_what_is_below_it() {

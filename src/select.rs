@@ -27,9 +27,9 @@ pub struct Curated {
     /// Owners whose repositories are never listed.
     #[serde(default)]
     pub exclude_developers: Vec<String>,
-    /// Repositories whose name holds one of these (any case) are never listed.
+    /// Repositories whose name has one of these as words (any case) are never listed; see `exclusions::name_has_words`.
     #[serde(default)]
-    pub exclude_name_contains: Vec<String>,
+    pub exclude_name_words: Vec<String>,
     /// GGUF architectures that are not language models.
     #[serde(default)]
     pub exclude_architectures: Vec<String>,
@@ -51,6 +51,9 @@ pub struct Curated {
     /// Leave out a young repository with many likes and few downloads (see [`InflatedLikes`]); off when absent. Not a pinned one.
     #[serde(default)]
     pub likes_over_downloads: Option<InflatedLikes>,
+    /// Leave out a listed repository with no README and no likes. Not a pinned one.
+    #[serde(default)]
+    pub exclude_bare: bool,
 }
 
 fn default_max_models() -> usize {
@@ -71,7 +74,7 @@ impl Default for Curated {
             max_list_pages: default_max_list_pages(),
             pinned: Vec::new(),
             exclude_developers: Vec::new(),
-            exclude_name_contains: Vec::new(),
+            exclude_name_words: Vec::new(),
             exclude_architectures: Vec::new(),
             exclude_repos: Vec::new(),
             exclude_code: false,
@@ -79,6 +82,7 @@ impl Default for Curated {
             exclude_unverified: false,
             min_downloads_30d: 0,
             likes_over_downloads: None,
+            exclude_bare: false,
         }
     }
 }
@@ -99,6 +103,7 @@ impl Curated {
             unverified: self.exclude_unverified,
             min_downloads_30d: self.min_downloads_30d,
             inflated_likes: self.likes_over_downloads,
+            bare: self.exclude_bare,
         }
     }
 
@@ -149,6 +154,8 @@ pub enum Reason {
     TooFewDownloads,
     /// `likes_over_downloads` is set and the repository has many likes for its downloads and its age.
     InflatedLikes,
+    /// `exclude_bare` is on and the repository has no README and no likes.
+    Bare,
 }
 
 impl Reason {
@@ -179,6 +186,7 @@ impl Reason {
             Reason::ExcludedUnverified => "neither Hugging Face's scan nor the licence is known (exclude_unverified)",
             Reason::TooFewDownloads => "downloaded less than min_downloads_30d over the last 30 days",
             Reason::InflatedLikes => "many likes for few downloads and a young repository (likes_over_downloads)",
+            Reason::Bare => "no README and no likes (exclude_bare)",
         }
     }
 
@@ -192,6 +200,7 @@ impl Reason {
                 | Reason::ExcludedUnverified
                 | Reason::TooFewDownloads
                 | Reason::InflatedLikes
+                | Reason::Bare
         )
     }
 }
@@ -226,8 +235,7 @@ pub fn prefilter(curated: &Curated, repo: &Repo) -> Result<(), Reason> {
     if curated.exclusions().names(&repo.id) {
         return Err(Reason::ExcludedRepo);
     }
-    let name = repo.id.to_lowercase();
-    if curated.exclude_name_contains.iter().any(|part| name.contains(&part.to_lowercase())) {
+    if crate::exclusions::name_has_words(&curated.exclude_name_words, &repo.id) {
         return Err(Reason::ExcludedName);
     }
     if let Some(arch) = repo.gguf.as_ref().and_then(|g| g.architecture.as_deref())
@@ -307,7 +315,7 @@ mod tests {
     #[test]
     fn the_exclusion_lists_ignore_case() {
         let c = Curated::parse(
-            "exclude_developers = [\"BadOwner\"]\nexclude_name_contains = [\"Embed\"]\nexclude_architectures = [\"DFlash\"]",
+            "exclude_developers = [\"BadOwner\"]\nexclude_name_words = [\"Embed\"]\nexclude_architectures = [\"DFlash\"]",
         )
         .unwrap();
         assert_eq!(prefilter(&c, &repo("badowner/m")), Err(Reason::ExcludedDeveloper));

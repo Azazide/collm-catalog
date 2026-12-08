@@ -1052,8 +1052,8 @@ fn an_entry_with_no_architecture_is_read_again_whenever_a_change_names_architect
 }
 
 #[test]
-fn the_exclusion_keys_of_version_9_read_no_entry_again_and_version_7_still_reads_all() {
-    assert_eq!(RULES, 9);
+fn the_exclusion_keys_of_versions_9_and_10_read_no_entry_again_and_version_7_still_reads_all() {
+    assert_eq!(RULES, 10);
     let (catalog, _, _) = run(&Fake::recorded(), &Curated::default(), &Catalog::empty());
     let from = |version: u32| {
         Catalog::from_text(&render(&catalog).replace(&format!("\"rules\":{RULES}"), &format!("\"rules\":{version}")))
@@ -1211,4 +1211,38 @@ fn many_likes_for_few_downloads_on_a_young_repository_leave_it_out() {
         build_with(&fake, &curated, &Catalog::empty(), &Catalog::empty(), "2027-12-08", &mut |_| {}).unwrap();
     assert_eq!(late.models.len(), 4);
     assert!(Curated::parse("likes_over_downloads = { min_likes = 1 }").is_err(), "all three values are needed");
+}
+
+#[test]
+fn a_pinned_repository_that_is_not_in_the_catalog_is_reported_with_why() {
+    let fake = risky_fake();
+    let toml = "exclude_code = true\npinned = [\"o/Code-GGUF\", \"o/Nowhere-GGUF\", \"o/Clean-GGUF\"]";
+    let (_, stats, _) = run(&fake, &with_toml(toml), &Catalog::empty());
+    let missing: Vec<&str> = stats.missing_pins.iter().map(|(id, _)| id.as_str()).collect();
+    assert_eq!(missing, ["o/Code-GGUF", "o/Nowhere-GGUF"]);
+    assert!(stats.missing_pins[0].1.contains("exclude_code"), "{:?}", stats.missing_pins);
+    assert!(stats.missing_pins[1].1.contains("404"), "{:?}", stats.missing_pins);
+}
+
+#[test]
+fn a_listed_repository_with_no_readme_and_no_likes_is_left_out_unless_pinned() {
+    let mut fake = risky_fake();
+    for page in &mut fake.pages {
+        for repo in page.iter_mut() {
+            repo.likes = 0;
+        }
+    }
+    fake.readmes.insert("o/Clean-GGUF".into(), "# Clean\n\nA small chat model.\n".into());
+    fake.readmes.insert("o/Code-GGUF".into(), "# Code\n\nA coder.\n".into());
+    let (c, stats, _) = run(&fake, &with_toml("exclude_bare = true\npinned = [\"o/Pick-GGUF\"]"), &Catalog::empty());
+    assert_eq!(names(&c), ["o/Clean-GGUF", "o/Code-GGUF", "o/Pick-GGUF"]);
+    assert_eq!(stats.rejected.get(&Reason::Bare), Some(&1), "o/Unk-GGUF: no README, no likes, not pinned");
+    // One like is enough to stay.
+    for page in &mut fake.pages {
+        for repo in page.iter_mut() {
+            repo.likes = 1;
+        }
+    }
+    let (c, _, _) = run(&fake, &with_toml("exclude_bare = true"), &Catalog::empty());
+    assert_eq!(c.models.len(), 4);
 }

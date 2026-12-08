@@ -14,7 +14,7 @@ use collm_catalog::assemble::build_with;
 use collm_catalog::hf::HttpHf;
 use collm_catalog::kept;
 use collm_catalog::mlx::{self, MlxCatalog, MlxCurated};
-use collm_catalog::model::{Catalog, RULES, check_floor, check_health, check_shrink, render};
+use collm_catalog::model::{Catalog, RULES, check_churn, check_floor, check_health, check_shrink, render};
 use collm_catalog::select::Curated;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -194,6 +194,7 @@ fn main() -> ExitCode {
     for (reason, count) in &stats.rejected {
         eprintln!("  left out {count}: {}", reason.text());
     }
+    warn_missing_pins(&stats.missing_pins);
 
     // Measured before the malformed are left out: a missing hash is what drops an entry, and the drop is the signal.
     let health = catalog.health();
@@ -213,6 +214,16 @@ fn main() -> ExitCode {
         return ExitCode::from(2);
     }
     if !args.force
+        && let Err(why) = check_churn(
+            previous.models.iter().map(|m| m.model_name.as_str()),
+            catalog.models.iter().map(|m| m.model_name.as_str()),
+            KEEP_RATIO,
+        )
+    {
+        eprintln!("refused: {why}");
+        return ExitCode::from(2);
+    }
+    if !args.force
         && previous.models.len() >= GUARD_FROM
         && let Err(why) = check_health(previous.health(), health, HEALTH_DROP)
     {
@@ -225,6 +236,15 @@ fn main() -> ExitCode {
     }
     eprintln!("wrote {} models to {}", catalog.models.len(), args.out.display());
     ExitCode::SUCCESS
+}
+
+/// A pinned repository that did not make it into the catalog is a mistake in the toml or a repository that went away;
+/// on GitHub Actions it shows on the run's page.
+fn warn_missing_pins(missing: &[(String, String)]) {
+    let prefix = if std::env::var_os("GITHUB_ACTIONS").is_some() { "::warning::" } else { "warning: " };
+    for (id, why) in missing {
+        eprintln!("{prefix}pinned {id} is not in the catalog: {why}");
+    }
 }
 
 /// The MLX catalog's run: as the GGUF one, from `mlx.toml` into `mlx.json`.
@@ -290,6 +310,7 @@ fn run_mlx(args: &Args) -> ExitCode {
     for (reason, count) in &stats.rejected {
         eprintln!("  left out {count}: {}", reason.text());
     }
+    warn_missing_pins(&stats.missing_pins);
     catalog.forget_packed_params();
     for repo in catalog.apply_marks(&curated.marks) {
         eprintln!("marked but not in the catalog: {repo}");
@@ -301,6 +322,13 @@ fn run_mlx(args: &Args) -> ExitCode {
     if !args.force
         && let Err(why) = check_floor(catalog.models.len(), MIN_MLX_MODELS)
             .and_then(|()| check_shrink(previous.models.len(), catalog.models.len(), KEEP_RATIO))
+            .and_then(|()| {
+                check_churn(
+                    previous.models.iter().map(|m| m.model_name.as_str()),
+                    catalog.models.iter().map(|m| m.model_name.as_str()),
+                    KEEP_RATIO,
+                )
+            })
             .and_then(|()| {
                 if previous.models.len() >= GUARD_FROM {
                     check_health(previous.health(), health, HEALTH_DROP)

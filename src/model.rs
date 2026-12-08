@@ -16,11 +16,12 @@ pub const FORMAT: u32 = 1;
 /// next run and not only those whose repository changed. Bump it with any such change, and say in
 /// [`RULE_CHANGES`] what it touched. The app ignores it: it reads `format` and `models`. Version 8 added the fields read in a
 /// full read (`params`, `safety`, ...) and names no change, so every entry is read once more.
-pub const RULES: u32 = 9;
+pub const RULES: u32 = 10;
 
 /// What each version of [`RULES`] changed (see [`Touched`]). Versions not named here touched every entry.
 /// Version 9 added the exclusion keys (`exclude_repos`, `exclude_code`, ..., `min_downloads_30d`); they judge entries as they stand.
-pub const RULE_CHANGES: &[(u32, Touched)] = &[(9, Touched::Architectures(&[]))];
+/// Version 10 matched `exclude_name_words` by words and added `exclude_bare`; neither needs an entry read again.
+pub const RULE_CHANGES: &[(u32, Touched)] = &[(9, Touched::Architectures(&[])), (10, Touched::Architectures(&[]))];
 
 /// Which entries a new version of the rules can change: every one, or only those of some
 /// architectures (`model_type` of an MLX config, `general.architecture` of a GGUF). An entry of an
@@ -446,9 +447,48 @@ pub fn check_shrink(previous: usize, next: usize, keep_ratio: f64) -> Result<(),
     Ok(())
 }
 
+/// Whether the new catalog kept enough of the last one's models. The GGUF list takes the top `max_models` by downloads,
+/// so a run that loses many models fills up with others and does not shrink: this catches what [`check_shrink`] cannot.
+pub fn check_churn<'a>(
+    previous: impl Iterator<Item = &'a str>,
+    next: impl Iterator<Item = &'a str>,
+    keep_ratio: f64,
+) -> Result<(), String> {
+    let next: std::collections::HashSet<String> = next.map(str::to_lowercase).collect();
+    let (mut total, mut kept) = (0usize, 0usize);
+    for name in previous {
+        total += 1;
+        kept += usize::from(next.contains(&name.to_lowercase()));
+    }
+    if total >= 20 && (kept as f64) < (total as f64) * keep_ratio {
+        return Err(format!(
+            "only {kept} of the last catalog's {total} models are still in it; \
+             losing over {:.0}% at once is taken for a failed run (use --force to publish it)",
+            (1.0 - keep_ratio) * 100.0
+        ));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod rule_tests {
     use super::*;
+
+    #[test]
+    fn a_catalog_that_swapped_most_of_its_models_is_a_failed_run_even_at_the_same_size() {
+        let old: Vec<String> = (0..100).map(|i| format!("o/m{i}")).collect();
+        let swapped: Vec<String> =
+            (0..100).map(|i| if i < 60 { format!("o/M{i}") } else { format!("x/n{i}") }).collect();
+        let mostly: Vec<String> =
+            (0..100).map(|i| if i < 75 { format!("o/M{i}") } else { format!("x/n{i}") }).collect();
+        fn names(v: &[String]) -> Vec<&str> {
+            v.iter().map(String::as_str).collect()
+        }
+        let (o, s, m) = (names(&old), names(&swapped), names(&mostly));
+        assert!(check_churn(o.iter().copied(), s.iter().copied(), 0.7).unwrap_err().contains("60 of"));
+        assert!(check_churn(o.iter().copied(), m.iter().copied(), 0.7).is_ok(), "names are matched in any case");
+        assert!(check_churn(o[..10].iter().copied(), [].into_iter(), 0.7).is_ok(), "too few to judge");
+    }
 
     const INKLING: Touched = Touched::Architectures(&["inkling2", "inkling2_loop"]);
 

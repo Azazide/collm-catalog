@@ -91,8 +91,9 @@ pinned = [
 # Owners whose repositories are never listed.
 exclude_developers = []
 
-# Repositories whose name holds one of these, in any case, are never listed.
-exclude_name_contains = ["embed", "rerank", "lora", "whisper", "-vae", "eagle", "dflash", "mtp-draft"]
+# Repositories whose name has one of these as words, in any case, are never listed: "embed" finds
+# "Qwen3-Embedding", "lora" does not find "Flora".
+exclude_name_words = ["embed", "rerank", "lora", "whisper", "-vae", "eagle", "dflash", "mtp-draft"]
 
 # Repositories never listed, as "owner/name" in any case; stronger than `pinned` and `[[mark]]`.
 # Qwen4-35B-A3B 3-bit and 4-bit builds of mlx-community: badly quantized (the Xylolabs measurements: KL divergence 0.96 and
