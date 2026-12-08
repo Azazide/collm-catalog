@@ -102,6 +102,12 @@ exclude_repos = [
   "mlx-community/Qwen4-35B-A3B-3bit-text",
   "mlx-community/Qwen4-35B-A3B-4bit",
   "mlx-community/Qwen4-35B-A3B-4bit-text",
+  # a transcript corrector for a voice-typing app, not a chat model (its README)
+  "Infatoshi/phonon-refiner-1.7b",
+  # does one thing: titles a chat (its README), not a chat model
+  "VertexAGI/prism-caption-1-5-micro",
+  # does one thing: titles a chat (its README), not a chat model
+  "VertexAGI/prism-caption-1-micro",
 ]
 
 # Models that need code of their repository to run (`safety.code`: a .py file, `auto_map`, `trust_remote_code`), that hold a
@@ -110,6 +116,14 @@ exclude_repos = [
 exclude_code = true
 exclude_pickle = true
 exclude_unverified = true
+
+# Drop a model from the list with fewer downloads over 30 days. Pinned and marked ones are not judged, nor are other
+# quantizations of a model that was taken. The list ends near 1100 downloads, so this changes nothing today.
+min_downloads_30d = 1000
+
+# A young repository with many likes and few downloads may have bought its likes. Left off: on today's data it
+# would remove only honest repositories.
+# likes_over_downloads = { min_likes = 15, max_downloads = 2000, max_age_days = 90 }
 
 # The models the app's author ran in Collm's MLX build: their entries carry `collm` (the app's "Tested in Collm" tab).
 # level: tested or tuned; checked: the day, YYYY-MM-DD; note: one short line (at most 160 characters), optional.
