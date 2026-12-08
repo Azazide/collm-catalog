@@ -1,0 +1,194 @@
+# What the MLX catalog (mlx.json) offers: the choices for Collm's MLX build. What makes a repository an
+# MLX chat model at all is in src/mlx.rs. An unknown key is an error.
+
+# The catalog holds at most this many models, taken by downloads over the last 30 days.
+max_models = 600
+
+# Repositories looked into in one run, at most. A new or changed one costs a few requests (its file
+# tree, its small files, its README).
+max_candidates = 1800
+
+# The list is read 1000 repositories at a time, at most this many pages.
+max_list_pages = 3
+
+# The largest model folder offered, in bytes (0: no limit). 256 GB is more than any Mac holds in memory.
+max_bytes = 256_000_000_000
+
+# The architectures (`model_type` in config.json) the engine loads: those mlx-swift-lm registers for language models at
+# the version Collm's MLX build is pinned to (3.33.0+1a1c979, a commit of its main of 2026-12-04; Qwen4 only from the Collm fork, 3.33.0+3e214d8 with upstream PR 870). A version that adds one
+# is the time to add it here. Diffusion models (`diffusion_gemma`, `nemotron_labs_diffusion`) and the Hadamard-rotated
+# `prism_hadamard_qwen35` are registered there too but left out: the engine's own decode loop does not run them.
+model_types = [
+  # Qwen4-35B-A3B: in the Collm fork of mlx-swift-lm (upstream PR 870). Also in vision_model_types: a folder with its vision tower and
+  # image processor (engine 6, MLX_ENGINE_BUILD) is offered with pictures; one without them (the text-only builds) stays text.
+  "qwen4_moe", "qwen4_moe_text",
+  "acereason", "afmoe", "apertus", "baichuan_m1", "bailing_moe", "bitnet", "cohere", "deepseek_v2",
+  "deepseek_v3", "ernie4_5", "exaone4", "falcon_h1", "gemma", "gemma2", "gemma3", "gemma3_text", "gemma3n",
+  "gemma4", "gemma4_text", "gemma4_unified", "glm4", "glm4_moe", "glm4_moe_lite", "gpt_oss", "granite",
+  "granitemoehybrid", "helium", "hunyuan_v1_dense", "internlm2", "jamba", "lfm2", "lfm2_moe", "lfm3",
+  "llama", "mamba2", "mellum", "mimo", "mimo_v2_flash", "minicpm", "minimax", "mistral", "mistral3",
+  "mixtral", "nanbeige", "nanochat", "nemotron_h", "nemotron_h_puzzle", "olmo2", "olmo3", "olmoe", "openelm",
+  "phi", "phi3", "phimoe", "qwen2", "qwen3", "qwen3_5", "qwen3_5_moe", "qwen3_5_text", "qwen3_8",
+  "qwen3_8_moe", "qwen3_8_text", "qwen3_moe", "qwen3_next", "qwen4_exp", "ricursive", "smollm3",
+  "starcoder2",
+]
+
+# The architectures it loads as models that see images (the vision registry of the same mlx-swift-lm): a folder of one
+# of these with a vision tower (`vision_config`) and an image processor (`preprocessor_config.json` or
+# `processor_config.json`) is offered with `vision`. One that is also above is a text model without them.
+vision_model_types = [
+  "fastvlm", "gemma3", "gemma4", "gemma4_unified", "glm_ocr", "idefics3", "inkling2", "inkling2_loop",
+  "lfm2_vl", "lfm3_vl", "llava_qwen2", "mistral3", "muse_glimmer", "paligemma", "pixtral", "qwen2_5_vl",
+  "qwen2_vl", "qwen3_5", "qwen3_5_moe", "qwen3_8", "qwen3_8_moe", "qwen3_vl", "qwen3_vl_moe", "qwen4_moe", "smolvlm",
+]
+
+# The bit widths of quantized weights the engine reads (affine quantization); unquantized weights are
+# always read.
+bits = [2, 3, 4, 5, 6, 8]
+
+# Listed first, whatever their downloads, as "owner/name", and on top of max_models.
+# Models made to operate a computer from its screen (GUI agents): listed whatever their downloads, so the app
+# can be tried with them.
+pinned = [
+  "mlx-community/ShowUI-2B-6bit-v2",
+  "mlx-community/ShowUI-2B-bf16-4bit",
+  "mlx-community/ShowUI-2B-bf16-8bit",
+  "lethargicgeek/UI-Venus-2-9B-mlx-4bit",
+  "lethargicgeek/UI-Venus-2-9B-mlx-8bit",
+  "clinan/GUI-Owl-1.5-2B-Instruct-MLX-4bit",
+  "mlx-community/UI-Venus-1.5-2B-6bit",
+  "mlx-community/UI-Venus-1.5-8B-4bit",
+  "mlx-community/Fara-7B-4bit",
+  # Inkling 2 Mini (type `inkling2_loop`), loaded by the pinned mlx-swift-lm since its PR 821. Only its vision registry
+  # has it, so a folder is offered with its vision tower and image processor, never as text alone.
+  "mlx-community/Inkling-2-Mini-4bit",
+  "mlx-community/Inkling-2-Mini-oQ4e-mtp",
+  "mlx-community/Inkling-2-Mini-oQ3e-mtp",
+  "mlx-community/Inkling-2-Mini-oQ2.5e-mtp",
+  "ddalcu/Inkling-2-Mini-MLX-8bit",
+  "pipenetwork/Inkling-2-Mini-MLX-8bit",
+  "junafinity/Inkling-2-Mini-Uncensored-MLX-oQ8",
+  "orcarouter/Inkling-2-Mini-abliterated-MLX",
+  # Ornith 1.5 9B builds below the download cut (the owner, 2026-12-03): the MTPLX one (an MTP head beside the weights) and
+  # the oQe mixed quantizations. The official MLX builds and the 35B-A3B ones are listed by their downloads.
+  # Qwen4-35B-A3B (type `qwen4_moe`): loaded by the Collm fork of mlx-swift-lm (3.33.0+3e214d8, upstream PR 870); text, and pictures when the build keeps its vision tower.
+  # (The mlx-community 4-bit one is on exclude_repos below, which beats a pin.)
+  "mlx-community/Qwen4-35B-A3B-4bit",
+  "mlx-community/Qwen4-35B-A3B-8bit",
+  # Xylolabs' mixed-precision builds (the owner, 2026-12-07): attention, the shared expert and the small layers at 8 bits,
+  # the routed experts at 3/4 (the 3-bit one, 27.8 GB, for a 48 GB Mac) or 4/5 bits (the 4-bit one, 34.8 GB). The maker's
+  # measurements against BF16 in mlx-lm: KL divergence 0.116 and 0.054, top-1 agreement 86.5% and 90.4%. Pinned so they
+  # stay listed whatever their downloads; `bits` shows their default width (3, 4).
+  "Xylolabs/Qwen4-35B-A3B-MLX-3bit",
+  "Xylolabs/Qwen4-35B-A3B-MLX-4bit",
+  "wang-yang/Ornith-1.5-9B-MTPLX-4bit",
+  "scottlowry/Ornith-1.5-9B-oQ4e-mtp",
+  "scottlowry/Ornith-1.5-9B-oQ5e-mtp",
+  "scottlowry/Ornith-1.5-9B-oQ6e-mtp",
+  "scottlowry/Ornith-1.5-9B-oQ8e-mtp",
+]
+
+# Owners whose repositories are never listed.
+exclude_developers = []
+
+# Repositories whose name holds one of these, in any case, are never listed.
+exclude_name_contains = ["embed", "rerank", "lora", "whisper", "-vae", "eagle", "dflash", "mtp-draft"]
+
+# Repositories never listed, as "owner/name" in any case; stronger than `pinned` and `[[mark]]`.
+# Qwen4-35B-A3B 3-bit and 4-bit builds of mlx-community: badly quantized (the Xylolabs measurements: KL divergence 0.96 and
+# 0.40, top-1 agreement with the original 60.5% and 75%), and generation falls apart on them in Collm too.
+exclude_repos = [
+  "mlx-community/Qwen4-35B-A3B-3bit",
+  "mlx-community/Qwen4-35B-A3B-3bit-text",
+  "mlx-community/Qwen4-35B-A3B-4bit",
+  "mlx-community/Qwen4-35B-A3B-4bit-text",
+]
+
+# Models that need code of their repository to run (`safety.code`: a .py file, `auto_map`, `trust_remote_code`), that hold a
+# file that unpickles (`safety.pickle`), or whose scan and licence are both unknown are left out. This is the entry's own
+# safety block, the one written into it. A repository under [[mark]] below stays whatever these say (the owner ran it).
+exclude_code = true
+exclude_pickle = true
+exclude_unverified = true
+
+# The models the app's author ran in Collm's MLX build: their entries carry `collm` (the app's "Tested in Collm" tab).
+# level: tested or tuned; checked: the day, YYYY-MM-DD; note: one short line (at most 160 characters), optional.
+# A marked repository is always listed, as a pinned one is. A model that does not keep up is not marked.
+
+[[mark]]
+repo = "nace-ai/Qwen3.5-9B-MLX-Q5"
+level = "tested"
+checked = "2026-11-23"
+note = "Agent runs in Collm: tools, files and computer control."
+
+[[mark]]
+repo = "mlx-community/gpt-oss-20b-mxfp4-bf16"
+level = "tested"
+checked = "2026-11-23"
+note = "Agent runs in Collm: tools and files."
+
+[[mark]]
+repo = "mlx-community/KAT-Coder-V2.5-Dev-OptiQ-4bit"
+level = "tested"
+checked = "2026-11-23"
+note = "Code runs in Collm: tools and files."
+
+[[mark]]
+repo = "peculiar-ragdoll/Cyber-Tiel-Coder-35B-A3B-MLX-oQ4e-MTP"
+level = "tested"
+checked = "2026-11-23"
+note = "Runs in Collm."
+
+[[mark]]
+repo = "lethargicgeek/UI-Venus-2-9B-mlx-4bit"
+level = "tested"
+checked = "2026-11-24"
+note = "Computer control in Collm: apps by name, typing, keys."
+
+[[mark]]
+repo = "lethargicgeek/UI-Venus-2-9B-mlx-6bit"
+level = "tested"
+checked = "2026-11-24"
+note = "Computer control in Collm: apps by name, typing, keys."
+
+[[mark]]
+repo = "lethargicgeek/UI-Venus-2-9B-mlx-8bit"
+level = "tested"
+checked = "2026-11-24"
+note = "Computer control in Collm: apps by name, typing, keys."
+
+[[mark]]
+repo = "mlx-community/UI-Venus-1.5-2B-6bit"
+level = "tested"
+checked = "2026-11-24"
+note = "Computer control model; runs in Collm."
+
+[[mark]]
+repo = "mlx-community/UI-Venus-1.5-2B-bf16"
+level = "tested"
+checked = "2026-11-24"
+note = "Computer control model; runs in Collm."
+
+[[mark]]
+repo = "mlx-community/UI-Venus-1.5-8B-4bit"
+level = "tested"
+checked = "2026-11-24"
+note = "Computer control model; runs in Collm."
+
+[[mark]]
+repo = "mlx-community/UI-Venus-1.5-8B-6bit"
+level = "tested"
+checked = "2026-11-24"
+note = "Computer control model; runs in Collm."
+
+[[mark]]
+repo = "mlx-community/UI-Venus-1.5-8B-bf16"
+level = "tested"
+checked = "2026-11-24"
+note = "Computer control model; runs in Collm."
+
+[[mark]]
+repo = "ddalcu/Inkling-2-Mini-MLX-8bit"
+level = "tested"
+checked = "2026-12-05"
+note = "Runs in Collm."
