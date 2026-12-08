@@ -19,7 +19,7 @@ https://raw.githubusercontent.com/Azazide/collm-catalog/main/mlx.json
 A header line, then one model per line, sorted by owner and name, so a night's change is a clean diff.
 
 ```json
-{"format":1,"rules":8,"models":[
+{"format":1,"rules":9,"models":[
 {"model_name":"owner/name", …},
 …
 ]}
@@ -53,7 +53,12 @@ A sorted list, each from something checkable in the repository: `vision`, `audio
 - **GGUF:** open to everyone, a chat template, at least one whole weights file that runs alone. Not embedding, reranker, LoRA, Whisper, VAE, or big-endian. Top 300 by 30-day downloads plus a hand-picked list.
 - **MLX:** open to everyone, tagged `mlx`, a chat template, a whole folder, and an architecture and quantization the engine loads.
 
-Manual choices live in [`curated.toml`](curated.toml) and [`mlx.toml`](mlx.toml): size limits, pinned repositories, and exclusions (`exclude_repos`, `exclude_code`, `exclude_pickle`, `exclude_unverified`). An unknown key is an error.
+Manual choices live in [`curated.toml`](curated.toml) and [`mlx.toml`](mlx.toml): size limits, pinned repositories, and exclusions. An unknown key is an error.
+
+- `exclude_repos`: named repositories, in any case; beats `pinned` (and `[[mark]]`).
+- `exclude_code`, `exclude_pickle`, `exclude_unverified`: leave out an entry whose `safety` says `code`, says `pickle`, or has both `scan` and `license` unknown. A `[[mark]]`ed MLX repository is spared.
+- `min_downloads_30d`: leave out a listed repository with fewer downloads over 30 days (0 is off). Pinned and marked ones, and other quantizations of a taken MLX model, are not judged.
+- `likes_over_downloads = { min_likes, max_downloads, max_age_days }`: leave out a young repository with many likes and few downloads. Off when absent.
 
 ## Run the generator
 
