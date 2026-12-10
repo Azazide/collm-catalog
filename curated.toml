@@ -14,6 +14,7 @@ max_list_pages = 5
 # Listed first whatever their downloads, as "owner/name", and on top of max_models: a pinned model never
 # takes the place of one that is not. These were added by hand for a wider choice; each is still checked
 # like any other (open to everyone, a chat template, a whole weights file), and one that fails is left out.
+# Big models are here on purpose: nothing in the GGUF list is cut by size.
 pinned = [
   "0bserverx/Qwen3.8-27B-Heretic-GSQ-RCO-GGUF",
   "Abiray/MiniCPM5-2B-heretic-abliterated-GGUF",
@@ -22,6 +23,8 @@ pinned = [
   "ajgazin/Swift-Qwen3.8-27B-Uncensored-Dynamic-MTP-GGUF",
   "Akahsizrr/Fuse-2-MoE-GGUF",
   "AlicanKiraz0/Cybersecurity-BaronLLM_Offensive_Security_LLM_Q6_K_GGUF",
+  "antirez/glm-5.3-flash-gguf",
+  "antirez/glm-5.3-gguf",
   "ayozhee/Qwen3.8-27B-Abliterated-GSQ-Orca-GGUF",
   "bartowski/Altworld_Hemmingway-1-GGUF",
   "bartowski/microsoft_Fara-7B-GGUF",

@@ -12,6 +12,7 @@ max_candidates = 1800
 max_list_pages = 3
 
 # The largest model folder offered, in bytes (0: no limit). 256 GB is more than any Mac holds in memory.
+# Pinned and marked repositories are not judged by it: the owner lists some models that are too big on purpose.
 max_bytes = 256_000_000_000
 
 # The architectures (`model_type` in config.json) the engine loads: those mlx-swift-lm registers for language models at

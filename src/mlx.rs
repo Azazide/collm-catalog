@@ -311,6 +311,12 @@ impl MlxCurated {
         ids
     }
 
+    /// Whether the repository is pinned or marked (and not excluded): the size limit does not judge those, so a model
+    /// too big for most machines can still be listed on purpose.
+    pub fn is_always_listed(&self, id: &str) -> bool {
+        self.always_listed().iter().any(|listed| listed.eq_ignore_ascii_case(id))
+    }
+
     pub fn exclusions(&self) -> Exclusions<'_> {
         Exclusions {
             repos: &self.exclude_repos,
@@ -758,7 +764,7 @@ fn still_allowed(curated: &MlxCurated, model: &MlxModel) -> bool {
         && curated.safety_exclusion(model).is_none()
         && !curated.exclude_developers.iter().any(|d| d.eq_ignore_ascii_case(owner))
         && !crate::exclusions::name_has_words(&curated.exclude_name_words, &model.model_name)
-        && (curated.max_bytes == 0 || model.size <= curated.max_bytes)
+        && (curated.max_bytes == 0 || model.size <= curated.max_bytes || curated.is_always_listed(&model.model_name))
 }
 
 /// [`build`] with what it takes from outside (as `assemble::build_with`): `previous` is what may be reused as it is,
@@ -1238,7 +1244,7 @@ fn process(
     }
     files.sort_by(|a, b| a.name.cmp(&b.name));
     let size: u64 = files.iter().map(|f| f.size).sum();
-    if curated.max_bytes > 0 && size > curated.max_bytes {
+    if curated.max_bytes > 0 && size > curated.max_bytes && !curated.is_always_listed(id) {
         return Ok(Outcome::Rejected(Reason::TooLarge));
     }
 
@@ -2241,6 +2247,18 @@ mod tests {
 
     fn with_toml(extra: &str) -> MlxCurated {
         MlxCurated::parse(&format!("model_types = [\"qwen3\"]\n{extra}")).unwrap()
+    }
+
+    #[test]
+    fn the_size_limit_spares_a_pinned_or_marked_repository_and_nothing_else() {
+        let extra = "max_bytes = 100\npinned = [\"o/Big-4bit\"]\n";
+        let curated = with_toml(&format!(
+            "{extra}exclude_repos = [\"o/Gone-4bit\"]\n[[mark]]\nrepo = \"o/Marked-4bit\"\nlevel = \"tested\"\nchecked = \"2026-12-01\"\n"
+        ));
+        assert!(curated.is_always_listed("O/BIG-4bit"), "a pin is found in any case");
+        assert!(curated.is_always_listed("o/Marked-4bit"));
+        assert!(!curated.is_always_listed("o/Other-4bit"));
+        assert!(!curated.is_always_listed("o/Gone-4bit"));
     }
 
     #[test]

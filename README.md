@@ -58,6 +58,7 @@ Manual choices live in [`curated.toml`](curated.toml) and [`mlx.toml`](mlx.toml)
 - `exclude_repos`: named repositories, in any case; beats `pinned` (and `[[mark]]`).
 - `exclude_name_words`: words in `owner/name`, any case: `embed` catches `Qwen3-Embedding`, `lora` does not catch `Flora`.
 - `exclude_code`, `exclude_pickle`, `exclude_unverified`: leave out an entry whose `safety` says `code`, says `pickle`, or has both `scan` and `license` unknown. A `[[mark]]`ed MLX repository is spared.
+- `max_bytes` (MLX): the largest model folder offered. Pinned and marked repositories are not judged by it.
 - `min_downloads_30d`: leave out a listed repository with fewer downloads over 30 days (0 is off). Pinned and marked ones, and other quantizations of a taken MLX model, are not judged.
 - `likes_over_downloads = { min_likes, max_downloads, max_age_days }`: leave out a young repository with many likes and few downloads. Off when absent.
 - `exclude_bare`: leave out a listed repository with no README and no likes.
