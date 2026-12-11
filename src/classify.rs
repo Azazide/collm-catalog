@@ -96,6 +96,27 @@ fn active_size(word: &str, next: Option<&str>) -> bool {
     }
 }
 
+/// Architectures with no `moe` in their name that are mixtures of experts in every build the catalog has seen
+/// (2026-12-11): DeepSeek V4 and V4.1, GLM 5.3 and its Flash, Step 3.5 and 3.7, Inkling 2, Qwen3 Next and Qwen 3.8/4,
+/// Ergo, Kimi K3, MiMo V2, Mistral Small 4, Hy4. One that holds dense models too (`gemma4`, `k2-horizon`) is left to the name.
+pub const MOE_ARCHITECTURES: &[&str] = &[
+    "deepseek4",
+    "deepseek41",
+    "glm-dsa",
+    "glm5-next",
+    "step35",
+    "inkling2",
+    "inkling2_loop",
+    "qwen3next",
+    "qwen4exp",
+    "ergo",
+    "kimi-k3",
+    "mimo2",
+    "mistral4",
+    "hyv4",
+    "hy_v4_flash",
+];
+
 /// Whether a GGUF architecture (`general.architecture`) is a mixture of experts.
 pub fn architecture_is_moe(architecture: &str) -> bool {
     let a = architecture.to_lowercase();
@@ -104,6 +125,7 @@ pub fn architecture_is_moe(architecture: &str) -> bool {
             a.as_str(),
             "gpt-oss" | "gptoss" | "deepseek2" | "deepseek3" | "dbrx" | "arctic" | "jamba" | "llama4"
         )
+        || MOE_ARCHITECTURES.contains(&a.as_str())
 }
 
 /// Whether an MLX configuration (`config.json`, or its `text_config`) has more than one expert.
@@ -373,6 +395,12 @@ mod tests {
         assert!(architecture_is_moe("qwen35moe"));
         assert!(architecture_is_moe("gpt-oss"));
         assert!(architecture_is_moe("deepseek2"));
+        // Every build of these is one: unsloth/GLM-5.3-GGUF and unsloth/DeepSeek-V4-Flash-0731-GGUF were left out of the filter.
+        for a in ["glm-dsa", "glm5-next", "deepseek4", "deepseek41", "step35", "inkling2_loop", "qwen3next", "qwen4exp"]
+        {
+            assert!(architecture_is_moe(a), "{a}");
+        }
+        assert!(!architecture_is_moe("gemma4"), "dense and MoE builds: the name decides");
         assert!(!architecture_is_moe("gemma3"));
         assert!(!architecture_is_moe("qwen3"));
     }

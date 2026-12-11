@@ -1060,7 +1060,7 @@ fn an_entry_with_no_architecture_is_read_again_whenever_a_change_names_architect
 
 #[test]
 fn the_exclusion_keys_of_versions_9_and_10_read_no_entry_again_and_versions_7_and_11_read_all() {
-    assert_eq!(RULES, 11);
+    assert_eq!(RULES, 12);
     let (catalog, _, _) = run(&Fake::recorded(), &Curated::default(), &Catalog::empty());
     let from = |version: u32| {
         Catalog::from_text(&render(&catalog).replace(&format!("\"rules\":{RULES}"), &format!("\"rules\":{version}")))

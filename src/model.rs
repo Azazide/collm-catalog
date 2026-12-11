@@ -16,14 +16,20 @@ pub const FORMAT: u32 = 1;
 /// next run and not only those whose repository changed. Bump it with any such change, and say in
 /// [`RULE_CHANGES`] what it touched. The app ignores it: it reads `format` and `models`. Version 8 added the fields read in a
 /// full read (`params`, `safety`, ...) and names no change, so every entry is read once more.
-pub const RULES: u32 = 11;
+pub const RULES: u32 = 12;
 
 /// What each version of [`RULES`] changed (see [`Touched`]). Versions not named here touched every entry.
 /// Version 9 added the exclusion keys (`exclude_repos`, `exclude_code`, ..., `min_downloads_30d`); they judge entries as they stand.
+/// Version 12 named the architectures that are always a mixture of experts (`classify::MOE_ARCHITECTURES`): their entries
+/// are read again.
 /// Version 11 left out patch files (`files::is_patch`), judged the parameter count by the largest file (`safety::params_for`)
 /// and reads every entry again, so the weights cut into parts that version 10's code began to list reach the old entries too.
 /// Version 10 matched `exclude_name_words` by words and added `exclude_bare`; neither needs an entry read again.
-pub const RULE_CHANGES: &[(u32, Touched)] = &[(9, Touched::Architectures(&[])), (10, Touched::Architectures(&[]))];
+pub const RULE_CHANGES: &[(u32, Touched)] = &[
+    (9, Touched::Architectures(&[])),
+    (10, Touched::Architectures(&[])),
+    (12, Touched::Architectures(crate::classify::MOE_ARCHITECTURES)),
+];
 
 /// Which entries a new version of the rules can change: every one, or only those of some
 /// architectures (`model_type` of an MLX config, `general.architecture` of a GGUF). An entry of an
