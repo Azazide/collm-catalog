@@ -6,8 +6,8 @@ Two JSON files listing local LLMs worth downloading, built from [Hugging Face](h
 
 | File | Models | Engine |
 |---|---|---|
-| [`catalog.json`](catalog.json) | GGUF, ~400 | [llama.cpp](https://github.com/ggml-org/llama.cpp) |
-| [`mlx.json`](mlx.json) | MLX, ~1100 | MLX on Apple Silicon |
+| [`catalog.json`](catalog.json) | GGUF, ~530 | [llama.cpp](https://github.com/ggml-org/llama.cpp) |
+| [`mlx.json`](mlx.json) | MLX, ~1080 | MLX on Apple Silicon |
 
 ```
 https://raw.githubusercontent.com/Azazide/collm-catalog/main/catalog.json
