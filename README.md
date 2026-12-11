@@ -6,7 +6,7 @@ Two JSON files listing local LLMs worth downloading, built from [Hugging Face](h
 
 | File | Models | Engine |
 |---|---|---|
-| [`catalog.json`](catalog.json) | GGUF, ~530 | [llama.cpp](https://github.com/ggml-org/llama.cpp) |
+| [`catalog.json`](catalog.json) | GGUF, ~540 | [llama.cpp](https://github.com/ggml-org/llama.cpp) |
 | [`mlx.json`](mlx.json) | MLX, ~1080 | MLX on Apple Silicon |
 
 ```
