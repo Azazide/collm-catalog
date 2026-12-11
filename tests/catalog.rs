@@ -139,16 +139,22 @@ fn a_run_keeps_the_chat_models_with_a_whole_file_and_says_why_it_left_the_rest_o
     let (catalog, stats, _) = run(&fake, &Curated::default(), &Catalog::empty());
 
     assert_eq!(catalog.format, FORMAT);
-    assert_eq!(names(&catalog), [GEMMA, QWEN], "sorted by owner and name, not by downloads");
-    assert_eq!(stats.fetched, 2);
+    assert_eq!(names(&catalog), [GEMMA, GLM, QWEN], "sorted by owner and name, not by downloads");
+    assert_eq!(stats.fetched, 3);
     assert_eq!(stats.reused, 0);
     assert_eq!(stats.rejected.get(&Reason::Gated), Some(&1), "the one behind a form");
-    assert_eq!(stats.rejected.get(&Reason::NoWholeFile), Some(&1), "the one cut into parts");
+    assert_eq!(stats.rejected.get(&Reason::NoWholeFile), None, "the one cut into parts is kept with its parts");
+    let glm = find(&catalog, GLM);
+    assert!(glm.quants.is_empty() && !glm.split_quants.is_empty());
+    assert!(
+        glm.split_quants.iter().all(|s| s.parts.len() >= 2 && s.size == s.parts.iter().map(|p| p.size).sum::<u64>())
+    );
+    assert!(glm.problems().is_empty(), "{:?}", glm.problems());
     assert!(stats.rejected.get(&Reason::NotAChatPipeline).copied().unwrap_or(0) >= 10, "speech, image, video");
     assert!(fake.called("repo:orcarouter").is_empty(), "a gated repository costs no request");
     assert!(fake.called("tree:orcarouter").is_empty());
     assert!(stats.failed > 0, "repositories the fake does not know are counted as failed");
-    assert_eq!(stats.failed, stats.examined - stats.fetched - 1);
+    assert_eq!(stats.failed, stats.examined - stats.fetched);
 }
 
 #[test]
@@ -195,7 +201,7 @@ fn a_repository_that_has_not_changed_costs_no_request_but_its_downloads_are_rene
 
     let (second, stats, _) = run(&fake, &Curated::default(), &first);
 
-    assert_eq!(stats.reused, 2);
+    assert_eq!(stats.reused, 3);
     assert_eq!(stats.fetched, 0);
     for id in [GEMMA, QWEN] {
         assert!(!fake.called("tree:").iter().any(|c| c.starts_with(&format!("tree:{id}@"))), "{id} was read again");
@@ -218,7 +224,7 @@ fn a_new_commit_is_read_again_and_every_address_follows_it() {
 
     let (second, stats, _) = run(&fake, &Curated::default(), &first);
 
-    assert_eq!((stats.fetched, stats.reused), (1, 1));
+    assert_eq!((stats.fetched, stats.reused), (1, 2));
     assert_eq!(fake.called(&format!("tree:{GEMMA}@")), [format!("tree:{GEMMA}@{new_sha}")]);
     let gemma = find(&second, GEMMA);
     assert_eq!(gemma.sha, new_sha);
@@ -234,13 +240,13 @@ fn a_repository_that_fails_keeps_its_old_entry_and_one_never_seen_is_left_out() 
     fake.tree_fails.insert(GEMMA.into());
 
     let (kept, stats, log) = run(&fake, &Curated::default(), &first);
-    assert_eq!(names(&kept), [GEMMA, QWEN], "yesterday's entry stands");
+    assert_eq!(names(&kept), [GEMMA, GLM, QWEN], "yesterday's entry stands");
     assert_eq!(find(&kept, GEMMA).sha, find(&first, GEMMA).sha);
     assert_eq!(stats.kept_after_error, 1);
     assert!(log.iter().any(|l| l.contains(GEMMA) && l.contains("503")), "{log:?}");
 
     let (without, stats, _) = run(&fake, &Curated::default(), &Catalog::empty());
-    assert_eq!(names(&without), [QWEN]);
+    assert_eq!(names(&without), [GLM, QWEN]);
     assert_eq!(stats.kept_after_error, 0);
 }
 
@@ -701,6 +707,7 @@ fn good_model() -> Model {
         readme: format!("https://huggingface.co/o/m/resolve/{SHA}/README.md"),
         quants: vec![good_file("m-Q4")],
         drafts: vec![good_file("mtp-m")],
+        split_quants: vec![],
         mmproj_models: vec![good_file("mmproj-m")],
         ..Model::default()
     }
@@ -1090,7 +1097,12 @@ fn a_fall_of_more_than_twenty_points_in_hashes_or_licences_is_a_failed_run() {
     assert_eq!(health.hashed, 1.0);
     let mut stripped = catalog.clone();
     for model in &mut stripped.models {
-        model.quants[0].sha256 = None;
+        if let Some(first) = model.quants.first_mut() {
+            first.sha256 = None;
+        }
+        for split in &mut model.split_quants {
+            split.parts[0].sha256 = None;
+        }
         model.license = None;
     }
     let bad = stripped.health().unwrap();

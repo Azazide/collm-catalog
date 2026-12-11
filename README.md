@@ -29,7 +29,7 @@ A header line, then one model per line, sorted by owner and name, so a night's c
 - `rules` is the version of the selection rules. Ignore it.
 - Every address is pinned to a commit (`…/resolve/<sha>/<file>`). Every file has `size` and `sha256`; a file with no known SHA-256 isn't offered.
 
-**GGUF entry:** `model_name`, `developer`, `sha` (repository commit, not a checksum), `description`, `downloads`, `likes`, `license`, `pipeline_tag`, `architecture`, `context_length`, `params`, `capabilities`, `safety`, `readme`, and file lists `quants` (whole weights files, smallest first), `mmproj_models` (vision projectors), `drafts` (draft files for speculative decoding). Each file: `model_id`, `path`, `size`, `sha256`. Fields Hugging Face doesn't give are omitted.
+**GGUF entry:** `model_name`, `developer`, `sha` (repository commit, not a checksum), `description`, `downloads`, `likes`, `license`, `pipeline_tag`, `architecture`, `context_length`, `params`, `capabilities`, `safety`, `readme`, and file lists `quants` (whole weights files, smallest first), `split_quants` (weights files cut into parts: `model_id`, `size` of all, and `parts`, each a file; the first part is the one to hand to llama.cpp, the rest go beside it; only when every part is listed; absent when there is none), `mmproj_models` (vision projectors), `drafts` (draft files for speculative decoding). Each file: `model_id`, `path`, `size`, `sha256`. Fields Hugging Face doesn't give are omitted.
 
 **MLX entry:** the same fields, but a model is a folder: `files` lists every file in it, `size` is the whole folder, and `bits` is the default quantization width. No `quants`, `mmproj_models`, or `drafts`.
 
@@ -50,7 +50,7 @@ A sorted list, each from something checkable in the repository: `vision`, `audio
 
 ## What gets in
 
-- **GGUF:** open to everyone, a chat template, at least one whole weights file that runs alone. Not embedding, reranker, LoRA, Whisper, VAE, or big-endian. Top 300 by 30-day downloads plus a hand-picked list.
+- **GGUF:** open to everyone, a chat template, at least one weights file that runs alone, whole or cut into parts that are all there. Not embedding, reranker, LoRA, Whisper, VAE, or big-endian. Top 330 by 30-day downloads plus a hand-picked list.
 - **MLX:** open to everyone, tagged `mlx`, a chat template, a whole folder, and an architecture and quantization the engine loads.
 
 Manual choices live in [`curated.toml`](curated.toml) and [`mlx.toml`](mlx.toml): size limits, pinned repositories, and exclusions. An unknown key is an error.

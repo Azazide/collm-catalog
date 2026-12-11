@@ -279,7 +279,7 @@ fn process(
         }
         found.quants = kept;
     }
-    if found.quants.is_empty() {
+    if found.quants.is_empty() && found.split.is_empty() {
         let reason = if found.drafts.is_empty() { Reason::NoWholeFile } else { Reason::OnlyDrafts };
         return Ok(Outcome::Rejected(reason));
     }
@@ -350,6 +350,7 @@ fn process(
                 .map(|_| format!("https://huggingface.co/{}/resolve/{rev}/README.md", detail.id))
                 .unwrap_or_default(),
             quants: found.quants,
+            split_quants: found.split,
             drafts: found.drafts,
             mmproj_models: found.mmproj,
             params,

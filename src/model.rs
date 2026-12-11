@@ -292,6 +292,11 @@ pub struct Model {
     /// model above: files no one runs alone, so they are not among the `quants`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub drafts: Vec<File>,
+    /// Weights files cut into `-00001-of-0000N` parts, each with every part (all of them, or the group is left out). The
+    /// app takes the first part's address; llama.cpp finds the rest beside it. Left out when there is none, so a reader
+    /// that does not know the field sees the same file as before.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub split_quants: Vec<SplitFile>,
     /// Vision projectors (`mmproj-…`).
     pub mmproj_models: Vec<File>,
     /// The model's parameters, from the header of its first file (`gguf.total`); left out for a repository whose summary is a
@@ -314,6 +319,7 @@ impl Model {
     /// Whether every file has a well formed SHA-256.
     pub fn all_hashed(&self) -> bool {
         self.quants.iter().chain(&self.drafts).chain(&self.mmproj_models).all(File::is_hashed)
+            && self.split_quants.iter().flat_map(|s| &s.parts).all(File::is_hashed)
     }
 
     pub fn repo_id(&self) -> String {
@@ -338,8 +344,18 @@ impl Model {
             return found;
         }
         let at = format!("https://huggingface.co/{}/resolve/{}/", self.model_name, self.sha);
-        if self.quants.is_empty() {
+        if self.quants.is_empty() && self.split_quants.is_empty() {
             found.push("no file to download".to_string());
+        }
+        for split in &self.split_quants {
+            if split.parts.len() < 2 || split.size != split.parts.iter().map(|p| p.size).sum::<u64>() {
+                found.push(format!("split file {}: the parts do not add up", split.model_id));
+            }
+            for part in &split.parts {
+                if let Some(problem) = part.problem(&at) {
+                    found.push(format!("split file {}: {problem}", part.model_id));
+                }
+            }
         }
         for (kind, files) in [("file", &self.quants), ("draft", &self.drafts), ("projector", &self.mmproj_models)] {
             for file in files {
@@ -364,6 +380,15 @@ pub fn is_repo_id(text: &str) -> bool {
             && p.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
     };
     text.split_once('/').is_some_and(|(owner, name)| part(owner) && part(name))
+}
+
+/// A weights file cut into parts: `model_id` is the name without the part number, `size` the sum of the parts, and
+/// `parts` every part in order (the first one is the file llama.cpp is given).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SplitFile {
+    pub model_id: String,
+    pub size: u64,
+    pub parts: Vec<File>,
 }
 
 /// One downloadable file.

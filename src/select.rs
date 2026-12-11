@@ -170,7 +170,7 @@ impl Reason {
             Reason::ExcludedArchitecture => "its architecture is on the exclusion list",
             Reason::NoCommit => "no commit is named",
             Reason::NoChatTemplate => "nothing shows it is a chat model (no chat template, no chat label)",
-            Reason::NoWholeFile => "no weights file is whole (all are cut into parts)",
+            Reason::NoWholeFile => "no weights file is whole, and no cut one has all its parts",
             Reason::OnlyDrafts => "the only whole files are drafts for speculative decoding",
             Reason::BigEndian => "its files are byte-swapped for a big-endian machine (IBM Z)",
             Reason::MissingFiles => {
@@ -341,7 +341,7 @@ mod tests {
     fn the_curated_file_of_this_repository_reads_and_pins_each_model_once() {
         let text = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/curated.toml")).unwrap();
         let curated = Curated::parse(&text).expect("the file the nightly run reads must parse");
-        assert_eq!(curated.max_models, 300);
+        assert_eq!(curated.max_models, 330);
         let mut seen = std::collections::HashSet::new();
         for id in &curated.pinned {
             assert!(split_id(id).is_some(), "{id} is not owner/name");

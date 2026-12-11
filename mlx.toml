@@ -81,6 +81,9 @@ pinned = [
   "scottlowry/Ornith-1.5-9B-oQ5e-mtp",
   "scottlowry/Ornith-1.5-9B-oQ6e-mtp",
   "scottlowry/Ornith-1.5-9B-oQ8e-mtp",
+  # Frontier and popular big models the owner asked for (2026-12-11), listed whatever their downloads or size.
+  "lmstudio-community/Qwen3-Coder-480B-A35B-Instruct-MLX-4bit",
+  "mlx-community/GLM-4.7-4bit",
 ]
 
 # Owners whose repositories are never listed.

@@ -1,19 +1,21 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! From a repository's file tree to the files the app can download.
 //!
-//! Only whole files are offered: a weights file cut into `-00001-of-00003` parts is skipped, as the
-//! app downloads one file per model. Every address points at the commit the tree was read at.
+//! Whole files are offered as `quants`. A weights file cut into `-00001-of-00003` parts goes to `split` with all its
+//! parts, and only when every part is there and hashed. Every address points at the commit the tree was read at.
 //!
 //! Files are told apart as the models, the vision projectors (`mmproj-…`) and the drafts for
 //! speculative decoding, which pair with a model and are no model themselves.
 
 use crate::hf::{TreeEntry, encode_path};
-use crate::model::File;
+use crate::model::{File, SplitFile};
 use std::collections::HashMap;
 
 pub struct Files {
     /// The weights files that run on their own, smallest first.
     pub quants: Vec<File>,
+    /// The weights files cut into parts, every part present and hashed, smallest first.
+    pub split: Vec<SplitFile>,
     /// The drafts for speculative decoding (`mtp`, `dspark`, `dflash`, `eagle3`), smallest first.
     pub drafts: Vec<File>,
     pub mmproj: Vec<File>,
@@ -128,9 +130,43 @@ fn is_plain_path(path: &str) -> bool {
         && path.split('/').all(|segment| !segment.is_empty() && segment != "." && segment != "..")
 }
 
+/// The parts of a cut file, as `(path, file)`, put together: a group is kept only when parts 1 to N are all there.
+fn group_parts(parts: Vec<(String, File)>) -> Vec<SplitFile> {
+    let mut groups: HashMap<String, (usize, Vec<(usize, File)>)> = HashMap::new();
+    for (path, file) in parts {
+        let stem = path.strip_suffix(".gguf").unwrap_or(&path);
+        let Some((head, total)) = stem.rsplit_once("-of-") else { continue };
+        let Some((prefix, part)) = head.rsplit_once('-') else { continue };
+        let (Ok(part), Ok(total)) = (part.parse::<usize>(), total.parse::<usize>()) else { continue };
+        let group = groups.entry(format!("{prefix}-of-{total}")).or_insert((total, Vec::new()));
+        group.1.push((part, file));
+    }
+    let mut found = Vec::new();
+    for (key, (total, mut parts)) in groups {
+        parts.sort_by_key(|(n, _)| *n);
+        if total < 2 || parts.len() != total || parts.iter().enumerate().any(|(i, (n, _))| *n != i + 1) {
+            continue;
+        }
+        let model_id = key.rsplit_once("-of-").map(|(prefix, _)| prefix.to_string()).unwrap_or(key);
+        let parts: Vec<File> = parts.into_iter().map(|(_, f)| f).collect();
+        found.push(SplitFile { model_id, size: parts.iter().map(|f| f.size).sum(), parts });
+    }
+    found
+}
+
+/// The largest weights file against which a cut file is judged: the file itself, if no whole one is larger.
+fn split_largest(overall: u64, own: u64) -> u64 {
+    overall.max(own)
+}
+
+fn is_split_draft(split: &SplitFile, overall: u64) -> bool {
+    is_draft(&split.model_id, split.size, overall.max(split.size), &HashMap::new())
+}
+
 pub fn classify(repo: &str, rev: &str, tree: &[TreeEntry]) -> Files {
     let mut whole = Vec::new();
     let mut mmproj = Vec::new();
+    let mut cut: Vec<(String, File)> = Vec::new();
     // The largest weights file of the repository, parts included: a repository whose real weights are
     // cut into parts has nothing whole but an importance matrix, which is a sliver of a part and not
     // the repository's largest whole file.
@@ -149,6 +185,20 @@ pub fn classify(repo: &str, rev: &str, tree: &[TreeEntry]) -> Files {
             overall = overall.max(size);
         }
         if is_split_part(name) {
+            if !is_projector
+                && let Some(sha256) =
+                    entry.lfs.as_ref().map(|l| l.oid.to_ascii_lowercase()).filter(|oid| is_sha256(oid))
+            {
+                cut.push((
+                    entry.path.clone(),
+                    File {
+                        model_id: entry.path[..entry.path.len() - ".gguf".len()].to_string(),
+                        path: format!("https://huggingface.co/{repo}/resolve/{rev}/{}", encode_path(&entry.path)),
+                        size,
+                        sha256: Some(sha256),
+                    },
+                ));
+            }
             continue;
         }
         // A file with no hash from Hugging Face's LFS cannot be checked once downloaded: not offered.
@@ -179,7 +229,12 @@ pub fn classify(repo: &str, rev: &str, tree: &[TreeEntry]) -> Files {
     quants.sort_by(by_size);
     drafts.sort_by(by_size);
     mmproj.sort_by(|a, b| a.model_id.cmp(&b.model_id));
-    Files { quants, drafts, mmproj }
+    let mut split = group_parts(cut);
+    split.retain(|s| {
+        !is_not_a_model(&s.model_id, s.size, split_largest(overall, s.size)) && !is_split_draft(s, overall)
+    });
+    split.sort_by(|a, b| a.size.cmp(&b.size).then_with(|| a.model_id.cmp(&b.model_id)));
+    Files { quants, split, drafts, mmproj }
 }
 
 #[cfg(test)]
@@ -202,6 +257,23 @@ mod tests {
     }
 
     const OID: &str = "0a270ec9fe0a270ec9fe0a270ec9fe0a270ec9fe0a270ec9fe0a270ec9fe1234";
+
+    #[test]
+    fn a_cut_file_is_offered_with_every_part_and_never_with_one_missing() {
+        let part = |name: &str, size| file(name, size, Some(OID));
+        let tree = vec![
+            part("Q4/m-Q4-00001-of-00002.gguf", 5_000_000_000),
+            part("Q4/m-Q4-00002-of-00002.gguf", 4_000_000_000),
+            part("Q8/m-Q8-00001-of-00003.gguf", 9_000_000_000),
+            part("Q8/m-Q8-00003-of-00003.gguf", 8_000_000_000),
+        ];
+        let files = classify("o/m", "abc", &tree);
+        assert!(files.quants.is_empty());
+        assert_eq!(files.split.len(), 1, "the Q8 one lacks its second part");
+        let q4 = &files.split[0];
+        assert_eq!((q4.model_id.as_str(), q4.size, q4.parts.len()), ("Q4/m-Q4", 9_000_000_000, 2));
+        assert!(q4.parts[0].path.ends_with("m-Q4-00001-of-00002.gguf"));
+    }
 
     #[test]
     fn a_repository_with_vision_and_draft_files_gives_whole_weights_projectors_and_drafts() {
