@@ -27,6 +27,9 @@ model_types = [
   "ernie4_5_moe", "kimi_k2", "kimi_k25", "minimax_m2", "seed_oss",
   # Same branch, later ports: Kimi Linear, DeepSeek V3.2, GLM 5.3 (DSA), Llama 4 (text only).
   "deepseek_v32", "glm_moe_dsa", "kimi_linear", "llama4", "llama4_text",
+  # Listed on purpose although the engine fork does not load them yet (the owner, 2026-12-11): DeepSeek V4 and V4.1 Flash, Ergo, GLM 5.3
+  # Flash, GLM-4.6V. They show in the catalog and fail to open until the ports exist.
+  "deepseek_v4", "deepseek_v41", "ergo", "glm4v", "glm5_next",
   "acereason", "afmoe", "apertus", "baichuan_m1", "bailing_moe", "bitnet", "cohere", "deepseek_v2",
   "deepseek_v3", "ernie4_5", "exaone4", "falcon_h1", "gemma", "gemma2", "gemma3", "gemma3_text", "gemma3n",
   "gemma4", "gemma4_text", "gemma4_unified", "glm4", "glm4_moe", "glm4_moe_lite", "gpt_oss", "granite",
@@ -91,6 +94,8 @@ pinned = [
   "lmstudio-community/Seed-OSS-36B-Instruct-MLX-4bit",
   "lmstudio-community/Seed-OSS-36B-Instruct-MLX-8bit",
   "mlx-community/GLM-5.3-4bit",
+  "mlx-community/GLM-5.3-Flash-4bit",
+  "mlx-community/DeepSeek-V4-Flash-4bit",
 ]
 
 # Owners whose repositories are never listed.
