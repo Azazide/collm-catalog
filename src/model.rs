@@ -16,10 +16,12 @@ pub const FORMAT: u32 = 1;
 /// next run and not only those whose repository changed. Bump it with any such change, and say in
 /// [`RULE_CHANGES`] what it touched. The app ignores it: it reads `format` and `models`. Version 8 added the fields read in a
 /// full read (`params`, `safety`, ...) and names no change, so every entry is read once more.
-pub const RULES: u32 = 10;
+pub const RULES: u32 = 11;
 
 /// What each version of [`RULES`] changed (see [`Touched`]). Versions not named here touched every entry.
 /// Version 9 added the exclusion keys (`exclude_repos`, `exclude_code`, ..., `min_downloads_30d`); they judge entries as they stand.
+/// Version 11 left out patch files (`files::is_patch`), judged the parameter count by the largest file (`safety::params_for`)
+/// and reads every entry again, so the weights cut into parts that version 10's code began to list reach the old entries too.
 /// Version 10 matched `exclude_name_words` by words and added `exclude_bare`; neither needs an entry read again.
 pub const RULE_CHANGES: &[(u32, Touched)] = &[(9, Touched::Architectures(&[])), (10, Touched::Architectures(&[]))];
 
@@ -154,7 +156,8 @@ impl Catalog {
         self.carried_under(refresh, RULES, RULE_CHANGES)
     }
 
-    fn carried_under(&self, refresh: bool, now: u32, changes: &[(u32, Touched)]) -> (Catalog, Vec<String>) {
+    /// As [`Catalog::carried_checked`], under the rules `now` and their `changes`.
+    pub fn carried_under(&self, refresh: bool, now: u32, changes: &[(u32, Touched)]) -> (Catalog, Vec<String>) {
         let (models, warnings) =
             carry(&self.models, |m| m.architecture.as_str(), refresh, self.rules, now, changes, &[]);
         let mut carried = Catalog::empty();

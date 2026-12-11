@@ -1059,17 +1059,18 @@ fn an_entry_with_no_architecture_is_read_again_whenever_a_change_names_architect
 }
 
 #[test]
-fn the_exclusion_keys_of_versions_9_and_10_read_no_entry_again_and_version_7_still_reads_all() {
-    assert_eq!(RULES, 10);
+fn the_exclusion_keys_of_versions_9_and_10_read_no_entry_again_and_versions_7_and_11_read_all() {
+    assert_eq!(RULES, 11);
     let (catalog, _, _) = run(&Fake::recorded(), &Curated::default(), &Catalog::empty());
     let from = |version: u32| {
         Catalog::from_text(&render(&catalog).replace(&format!("\"rules\":{RULES}"), &format!("\"rules\":{version}")))
     };
     assert_eq!(
-        from(8).carried(false).models,
+        from(8).carried_under(false, 10, collm_catalog::model::RULE_CHANGES).0.models,
         catalog.models,
-        "9 only adds exclusions, applied to entries as they stand"
+        "9 and 10 only add exclusions, applied to entries as they stand"
     );
+    assert!(from(10).carried(false).models.is_empty(), "11 named no change: everything is read");
     assert!(from(7).carried(false).models.is_empty(), "8 named no change: everything is read");
 }
 

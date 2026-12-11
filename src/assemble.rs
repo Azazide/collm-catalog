@@ -308,7 +308,9 @@ fn process(
         return Ok(Outcome::Rejected(reason));
     }
     // A projector's summary counts the projector's parameters, not the model's.
-    let params = if projector { None } else { safety::params(gguf.total) };
+    // Hugging Face reads the count from one file; a count too small for the largest weights offered is another file's.
+    let largest = found.quants.iter().map(|f| f.size).chain(found.split.iter().map(|s| s.size)).max().unwrap_or(0);
+    let params = if projector { None } else { safety::params_for(gguf.total, largest) };
     let note = describe::base_model_note(&detail.tags);
     let description = Some(readme.as_deref().map(describe::description).unwrap_or_default())
         .filter(|text| !text.is_empty())

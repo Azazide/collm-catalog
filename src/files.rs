@@ -55,6 +55,28 @@ fn is_not_a_model(path: &str, size: u64, largest: u64) -> bool {
     sliver && path.to_lowercase().split(['-', '_', '.', '/']).any(|word| NOT_WEIGHTS_WORDS.contains(&word))
 }
 
+/// Whether a file is a patch to apply to another repository's weights, not weights to run: its name or a folder above it
+/// has the word `patch` (`unsloth/patch-UD-IQ1_S/…-patch.gguf`), or it sits in a folder that keeps a patching script
+/// (`Maya/patch-Maya-….py` beside `Maya/…-IQ1_S.gguf`). Such a file loads in llama.cpp only once the script has merged it
+/// with the other repository's model, and Hugging Face reads its own small header as the repository's size.
+fn is_patch(path: &str, patch_folders: &[String]) -> bool {
+    let folder = path.rsplit_once('/').map(|(folder, _)| folder).unwrap_or("");
+    path.to_lowercase().split(['-', '_', '.', '/']).any(|word| word == "patch")
+        || patch_folders.iter().any(|f| f == folder)
+}
+
+/// The folders of a tree that keep a patching script: a `.py` file whose name has the word `patch`.
+fn patch_folders(tree: &[TreeEntry]) -> Vec<String> {
+    tree.iter()
+        .filter(|e| e.kind == "file" && e.path.to_ascii_lowercase().ends_with(".py"))
+        .filter(|e| {
+            let name = e.path.rsplit('/').next().unwrap_or(&e.path).to_lowercase();
+            name.split(['-', '_', '.']).any(|word| word == "patch")
+        })
+        .map(|e| e.path.rsplit_once('/').map(|(folder, _)| folder.to_string()).unwrap_or_default())
+        .collect()
+}
+
 /// A name by its words only, so `Model-Q8_0` and `model.q8-0` are one name.
 fn normal(name: &str) -> String {
     words(name).join("-")
@@ -171,8 +193,12 @@ pub fn classify(repo: &str, rev: &str, tree: &[TreeEntry]) -> Files {
     // cut into parts has nothing whole but an importance matrix, which is a sliver of a part and not
     // the repository's largest whole file.
     let mut overall = 0u64;
+    let patches = patch_folders(tree);
     for entry in tree {
         if entry.kind != "file" || !entry.path.to_ascii_lowercase().ends_with(".gguf") || !is_plain_path(&entry.path) {
+            continue;
+        }
+        if is_patch(&entry.path, &patches) {
             continue;
         }
         let name = entry.path.rsplit('/').next().unwrap_or(&entry.path);
@@ -257,6 +283,27 @@ mod tests {
     }
 
     const OID: &str = "0a270ec9fe0a270ec9fe0a270ec9fe0a270ec9fe0a270ec9fe0a270ec9fe1234";
+
+    #[test]
+    fn a_patch_is_no_model() {
+        // The shape of huihui-ai/Huihui-DeepSeek-V4.1-Flash-1017-abliterated-GGUF: patches by name, by folder name and by
+        // the script beside them, and one real model cut into parts.
+        let tree = vec![
+            file("unsloth/patch-UD-IQ1_S/Model-UD-IQ1_S-patch.gguf", 608_175_552, Some(OID)),
+            file("patch-unsloth-Q2/patch-unsloth-Q2_1/Model-Q2-1.gguf", 3_659_489_600, Some(OID)),
+            file("Maya/Model-Maya-XS-IQ1_S.gguf", 1_788_364_288, Some(OID)),
+            file("Maya/patch-Maya-Model.py", 7_477, None),
+            file("UD-IQ1_S/Model-UD-IQ1_S-00001-of-00002.gguf", 5_780_896, Some(OID)),
+            file("UD-IQ1_S/Model-UD-IQ1_S-00002-of-00002.gguf", 49_120_285_248, Some(OID)),
+        ];
+        let files = classify("o/r", "abc", &tree);
+        assert!(files.quants.is_empty(), "{:?}", files.quants.iter().map(|f| &f.model_id).collect::<Vec<_>>());
+        assert_eq!(files.split.len(), 1);
+        assert_eq!(files.split[0].model_id, "UD-IQ1_S/Model-UD-IQ1_S");
+        // A word that only holds the letters is no patch, nor is a script that patches nothing.
+        let tree = vec![file("Dispatcher-7B-Q4_K_M.gguf", 4_000_000_000, Some(OID)), file("convert.py", 100, None)];
+        assert_eq!(classify("o/r", "abc", &tree).quants.len(), 1);
+    }
 
     #[test]
     fn a_cut_file_is_offered_with_every_part_and_never_with_one_missing() {

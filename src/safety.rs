@@ -158,6 +158,16 @@ pub fn params(total: Option<u64>) -> Option<u64> {
     total.filter(|n| *n > 0)
 }
 
+/// A parameter count that can be the model's beside the largest weights file offered (`largest`, bytes): no format stores
+/// a parameter in more than four bytes, so a count that would need more is the size of some other file Hugging Face
+/// read (a patch, a draft), not the model's.
+pub fn params_for(total: Option<u64>, largest: u64) -> Option<u64> {
+    params(total).filter(|n| largest <= n.saturating_mul(MAX_BYTES_PER_PARAM))
+}
+
+/// F32, the widest weights a GGUF holds, with a margin for the metadata and the vocabulary.
+const MAX_BYTES_PER_PARAM: u64 = 5;
+
 /// The active parameters a mixture of experts' name states (`A3B` is three billion), when they are fewer than the total (or
 /// the total is not known: a quantized MLX folder's count is of packed values, not parameters).
 pub fn active_params(name: &str, total: Option<u64>) -> Option<u64> {
@@ -326,5 +336,9 @@ mod tests {
         assert_eq!(active_params("o/M-A3B", Some(0)), Some(3_000_000_000), "a zero total is no total");
         assert_eq!(params(Some(0)), None);
         assert_eq!(params(Some(7)), Some(7));
+        // huihui-ai/Huihui-DeepSeek-V4.1-Flash-1017-abliterated-GGUF: the 1.7 billion of a patch beside a 233 GB model.
+        assert_eq!(params_for(Some(1_677_721_600), 233_000_000_000), None);
+        assert_eq!(params_for(Some(8_000_000_000), 16_100_000_000), Some(8_000_000_000), "bf16 of an 8B");
+        assert_eq!(params_for(Some(8_000_000_000), 0), Some(8_000_000_000), "nothing to judge by");
     }
 }

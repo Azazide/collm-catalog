@@ -96,6 +96,8 @@ pinned = [
   "mlx-community/GLM-5.3-4bit",
   "mlx-community/GLM-5.3-Flash-4bit",
   "mlx-community/DeepSeek-V4-Flash-4bit",
+  "mlx-community/DeepSeek-V4-Pro-Qwen3.5-4B-4bit",
+  "mlx-community/DeepSeek-V4-Pro-4bit",
 ]
 
 # Owners whose repositories are never listed.
