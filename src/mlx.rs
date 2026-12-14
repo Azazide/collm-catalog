@@ -41,7 +41,8 @@ pub const ENGINE: &str = "mlx";
 /// Inkling 2 states only as `text_config.model_max_length`. Version 12 offers a Qwen4 folder that keeps its vision tower with
 /// pictures (`qwen4_moe` joined `vision_model_types`). Version 13 added `min_downloads_30d` and `likes_over_downloads`; they judge the list and
 /// the entries as they stand, so no entry is read again. Version 14: `exclude_name_words` and `exclude_bare`, the same.
-pub const RULES: u32 = 14;
+/// Version 15: `min_downloads_30d` judges the other quantizations of a taken model too, the same.
+pub const RULES: u32 = 15;
 
 impl Entry for MlxModel {
     fn name(&self) -> &str {
@@ -67,6 +68,7 @@ pub const RULE_CHANGES: &[(u32, crate::model::Touched)] = &[
     (12, crate::model::Touched::Architectures(&["qwen4_moe", "qwen4_moe_text"])),
     (13, crate::model::Touched::Architectures(&[])),
     (14, crate::model::Touched::Architectures(&[])),
+    (15, crate::model::Touched::Architectures(&[])),
 ];
 
 /// Whether the weights are named in a layout the engine's port of the architecture cannot load. Inkling 2 loads from mlx-lm
@@ -157,8 +159,8 @@ pub struct MlxCurated {
     /// Leave out an entry whose `safety.scan` and `safety.license` are both `unknown`. A `[[mark]]`ed one stays.
     #[serde(default)]
     pub exclude_unverified: bool,
-    /// Drop a model from the list that has fewer downloads over 30 days; 0 is off. Pinned, marked and other
-    /// quantizations of a taken model are not judged by it.
+    /// Drop a model from the list that has fewer downloads over 30 days; 0 is off. Pinned and marked ones are not judged
+    /// by it; the other quantizations of a taken model are, each by its own downloads.
     #[serde(default)]
     pub min_downloads_30d: u64,
     #[serde(default)]
@@ -946,7 +948,11 @@ pub fn build_with(
             stats.families_carried += 1;
             for old in previous.models.iter().filter(|m| variant_family(&m.model_name) == family) {
                 let key = old.model_name.to_lowercase();
-                if siblings >= curated.max_siblings || seen.contains(&key) || !still_allowed(curated, old) {
+                if siblings >= curated.max_siblings
+                    || seen.contains(&key)
+                    || !still_allowed(curated, old)
+                    || (!pinned.contains(&key) && old.downloads < curated.min_downloads_30d)
+                {
                     continue;
                 }
                 seen.insert(key);
@@ -974,6 +980,11 @@ pub fn build_with(
             seen.insert(key);
             if let Err(reason) = prefilter(curated, &repo) {
                 stats.reject(log, &repo.id, reason);
+                continue;
+            }
+            // Each quantization by its own downloads: a 4-bit build everyone takes does not carry a 5-bit one nobody does.
+            if !pinned.contains(&repo.id.to_lowercase()) && repo.downloads < curated.min_downloads_30d {
+                stats.reject(log, &repo.id, Reason::TooFewDownloads);
                 continue;
             }
             candidates.push_back(repo);
@@ -1831,8 +1842,7 @@ mod tests {
     }
 
     #[test]
-    fn a_download_floor_judges_the_models_of_the_list_and_never_a_pinned_one_or_another_quantization_of_a_taken_model()
-    {
+    fn a_download_floor_judges_the_models_of_the_list_and_their_other_quantizations_but_never_a_pinned_one() {
         let tok = tokenizer_config();
         let cfg = config(",\"quantization\":{\"group_size\":64,\"bits\":4}");
         let owned = [("config.json", cfg), ("tokenizer.json", "{}".to_string()), ("tokenizer_config.json", tok)];
@@ -1848,10 +1858,17 @@ mod tests {
         fake.unlisted = fake.repos.iter().filter(|r| r.id == "o/Big-3bit").cloned().collect();
         let curated = with_toml("min_downloads_30d = 1000\npinned = [\"q/Pinned-4bit\"]\n");
         let (catalog, stats) = build(&fake, &curated, &MlxCatalog::empty(), &mut |_| {}).unwrap();
-        assert_eq!(names(&catalog), ["o/Big-3bit", "o/Big-4bit", "q/Pinned-4bit"]);
-        assert_eq!(stats.rejected.get(&Reason::TooFewDownloads), Some(&1));
+        // The 3-bit build nobody downloads goes, though its 4-bit build is taken.
+        assert_eq!(names(&catalog), ["o/Big-4bit", "q/Pinned-4bit"]);
+        assert_eq!(stats.rejected.get(&Reason::TooFewDownloads), Some(&2));
         let (all, _) = build(&fake, &with_toml(""), &MlxCatalog::empty(), &mut |_| {}).unwrap();
         assert_eq!(all.models.len(), 4, "off by default");
+        // A night that does not search the family again carries the last catalog's other quantizations: the floor holds
+        // there too.
+        let (carried, _) =
+            build_with(&fake, &curated, &all, &all, false, &kept::today(), &mut |_| {}).unwrap();
+        assert!(!names(&carried).contains(&"o/Big-3bit"), "{:?}", names(&carried));
+        assert!(names(&carried).contains(&"o/Big-4bit") && names(&carried).contains(&"q/Pinned-4bit"));
     }
 
     #[test]

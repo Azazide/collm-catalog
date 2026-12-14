@@ -89,7 +89,8 @@ impl Exclusions<'_> {
     }
 
     /// Why how little a listed repository is downloaded keeps it out, if it does. Only for a repository the list brought in
-    /// by its downloads: never for a pinned or marked one, nor for another quantization taken because its model was.
+    /// by its downloads, never for a pinned or marked one (the other quantizations of a taken MLX model are held to
+    /// `min_downloads_30d` on their own, in `mlx::build_with`).
     pub fn popularity(&self, repo: &Repo, today: &str) -> Option<Reason> {
         if repo.downloads < self.min_downloads_30d {
             return Some(Reason::TooFewDownloads);

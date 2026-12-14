@@ -130,8 +130,8 @@ exclude_code = true
 exclude_pickle = true
 exclude_unverified = true
 
-# Drop a model from the list with fewer downloads over 30 days. Pinned and marked ones are not judged, nor are other
-# quantizations of a model that was taken. The list ends near 1100 downloads, so this changes nothing today.
+# Drop a model with fewer downloads over 30 days: one of the list, and each other quantization of a model that was taken,
+# by its own downloads (a 5-bit build nobody takes does not ride on its 4-bit one). Pinned and marked ones are not judged.
 min_downloads_30d = 1000
 
 # A young repository with many likes and few downloads may have bought its likes. Left off: on today's data it
