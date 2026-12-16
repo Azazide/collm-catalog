@@ -172,6 +172,7 @@ pinned = [
   "unsloth/DeepSeek-V4-Flash-0731-GGUF",
   "unsloth/DeepSeek-V4-Pro-0813-GGUF",
   "unsloth/DeepSeek-V4.1-Flash-1017-GGUF",
+  "unsloth/DeepSeek-V4.1-Flash-1214-GGUF",
   "unsloth/Devstral-2-123B-Instruct-2512-GGUF",
   "unsloth/Devstral-Small-2-24B-Instruct-2512-GGUF",
   "unsloth/diffusiongemma-26B-A4B-it-GGUF",
