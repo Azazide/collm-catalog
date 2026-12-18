@@ -222,3 +222,50 @@ repo = "ddalcu/Inkling-2-Mini-MLX-8bit"
 level = "tested"
 checked = "2026-12-05"
 note = "Runs in Collm."
+
+# Link only. Mandatory Engram tables live outside the root weight index.
+
+[[external]]
+runtime = "mlx-serve"
+display_name = "DeepSeek V4.1 Flash 1017 · Pruned192 · 2.25 bpw"
+model_name = "ddalcu/DeepSeek-V4.1-Flash-1017-MLX-Serve-iQ-MLX-Pruned192-2.25bpw"
+base_model = "deepseek-ai/DeepSeek-V4.1-Flash-1017"
+description = "mlx-serve 26.11.2+ · 2.25 bpw · 296 GB SSD (203 GB Engram) · ~92 GB RAM. Quality drops sharply outside English."
+architecture = "deepseek_v41"
+capabilities = ["agent", "tools", "moe"]
+
+[[external]]
+runtime = "mlx-lm"
+display_name = "Mistral 5 Nano 95B-A7B · MLX 2bit"
+model_name = "TokenAI-zer/NemoChonk-Nano-95B-A7B-Preview-2bit-MLX"
+base_model = "mistralai/NemoChonk-Nano-95B-A7B-Preview"
+description = "Mistral 5 Nano · 2-bit · 40.5 GB · Text only. Requires mlx-lm with NemoChonk support (PR #2203)."
+architecture = "nemochonk"
+capabilities = ["moe"]
+
+[[external]]
+runtime = "mlx-lm"
+display_name = "Mistral 5 Nano 95B-A7B · MLX 3bit"
+model_name = "TokenAI-zer/NemoChonk-Nano-95B-A7B-Preview-3bit-MLX"
+base_model = "mistralai/NemoChonk-Nano-95B-A7B-Preview"
+description = "Mistral 5 Nano · 3-bit · 46.4 GB · Text only. Requires mlx-lm with NemoChonk support (PR #2203)."
+architecture = "nemochonk"
+capabilities = ["moe"]
+
+[[external]]
+runtime = "mlx-lm"
+display_name = "Mistral 5 Nano 95B-A7B · MLX 4bit"
+model_name = "TokenAI-zer/NemoChonk-Nano-95B-A7B-Preview-4bit-MLX"
+base_model = "mistralai/NemoChonk-Nano-95B-A7B-Preview"
+description = "Mistral 5 Nano · 4-bit · 55.1 GB · Text only. Requires mlx-lm with NemoChonk support (PR #2203)."
+architecture = "nemochonk"
+capabilities = ["moe"]
+
+[[external]]
+runtime = "custom-mlx"
+display_name = "Mistral 5 Flash 422B-A24B · MLX (256 GB Mac)"
+model_name = "Hygaard/NemoChonk-Flash-422B-A24B-Preview-MLX-256GB"
+base_model = "mistralai/NemoChonk-Flash-422B-A24B-Preview"
+description = "Mistral 5 Flash · 236.1 GB · Experimental mixed precision for 256 GB Macs. Requires a custom MLX engine."
+architecture = "nemochonk_flash_experimental"
+capabilities = ["moe"]

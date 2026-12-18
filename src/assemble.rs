@@ -190,7 +190,7 @@ pub fn build_with(
     stats.find_missing_pins(&always, models.iter().map(Entry::name));
     run::drop_shared_blurbs(&mut models, &notes, |name| name.to_lowercase());
     models.sort_by_key(|m| m.model_name.to_lowercase());
-    Ok((Catalog { format: FORMAT, rules: RULES, models }, stats))
+    Ok((Catalog { format: FORMAT, rules: RULES, models, external: curated.external.clone() }, stats))
 }
 
 fn process(

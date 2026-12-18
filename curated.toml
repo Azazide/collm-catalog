@@ -291,3 +291,21 @@ min_downloads_30d = 1000
 
 # Leave out a repository from the list with no README and no likes: test uploads and run dumps. Pinned ones are not judged.
 exclude_bare = true
+
+[[external]]
+runtime = "llama.cpp"
+display_name = "Mistral 5 Nano 95B-A7B · GGUF"
+model_name = "ggml-org/NemoChonk-Nano-95B-A7B-Preview-GGUF"
+base_model = "mistralai/NemoChonk-Nano-95B-A7B-Preview"
+description = "Mistral 5 Nano · IQ2_M 37.0 GB · MXFP4 59.9 GB · Vision +3.4 GB · Requires llama.cpp with NemoChonk support."
+architecture = "nemochonk"
+capabilities = ["vision", "tools", "agent", "moe"]
+
+[[external]]
+runtime = "llama.cpp"
+display_name = "Mistral 5 Flash 422B-A24B · GGUF"
+model_name = "ggml-org/NemoChonk-Flash-422B-A24B-Preview-GGUF"
+base_model = "mistralai/NemoChonk-Flash-422B-A24B-Preview"
+description = "Mistral 5 Flash · IQ2_M 157.7 GB · MXFP4 255.1 GB · 3 parts each · Vision +3.4 GB · Requires llama.cpp with NemoChonk support."
+architecture = "nemochonk"
+capabilities = ["vision", "tools", "agent", "moe"]

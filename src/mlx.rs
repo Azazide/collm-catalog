@@ -120,6 +120,8 @@ const CONFIG_LIMIT: u64 = 4 * 1024 * 1024;
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MlxCurated {
+    #[serde(default)]
+    pub external: Vec<crate::model::ExternalCard>,
     #[serde(default = "default_max_models")]
     pub max_models: usize,
     #[serde(default = "default_max_candidates")]
@@ -284,7 +286,7 @@ fn default_bits() -> Vec<u64> {
 
 impl MlxCurated {
     pub fn parse(text: &str) -> Result<MlxCurated, String> {
-        let curated: MlxCurated = toml::from_str(text).map_err(|e| format!("mlx.toml: {e}"))?;
+        let mut curated: MlxCurated = toml::from_str(text).map_err(|e| format!("mlx.toml: {e}"))?;
         check_repos("mlx.toml", &curated.exclude_repos)?;
         let mut seen = HashSet::new();
         for entry in &curated.marks {
@@ -299,6 +301,13 @@ impl MlxCurated {
                 return Err(format!("mlx.toml: the mark of `{}`: {}", entry.repo, problems.join("; ")));
             }
         }
+        crate::model::exclude_external(
+            &curated.external,
+            &curated.pinned,
+            &mut curated.exclude_repos,
+            seen,
+            &["mlx-serve", "mlx-lm", "custom-mlx"],
+        )?;
         Ok(curated)
     }
 
@@ -429,6 +438,8 @@ pub struct MlxCatalog {
     #[serde(default)]
     pub rules: u32,
     pub models: Vec<MlxModel>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub external: Vec<crate::model::ExternalCard>,
 }
 
 /// One repository that holds an MLX chat model.
@@ -499,7 +510,13 @@ pub struct FolderFile {
 
 impl MlxCatalog {
     pub fn empty() -> Self {
-        MlxCatalog { format: FORMAT, engine: ENGINE.to_string(), rules: RULES, models: Vec::new() }
+        MlxCatalog {
+            format: FORMAT,
+            engine: ENGINE.to_string(),
+            rules: RULES,
+            models: Vec::new(),
+            external: Vec::new(),
+        }
     }
 
     /// What the next run starts from (as `Catalog::carried`).
@@ -673,7 +690,7 @@ pub fn render(catalog: &MlxCatalog) -> String {
         out.push_str(&serde_json::to_string(model).expect("a model serializes"));
         out.push_str(if i + 1 < catalog.models.len() { ",\n" } else { "\n" });
     }
-    out.push_str("]}\n");
+    crate::model::finish_json(&mut out, &catalog.external);
     out
 }
 
@@ -1047,7 +1064,16 @@ pub fn build_with(
     run::drop_shared_blurbs(&mut models, &notes, variant_family);
     run::fill_from_family(&mut models, variant_family);
     models.sort_by_key(|m| m.model_name.to_lowercase());
-    Ok((MlxCatalog { format: FORMAT, engine: ENGINE.to_string(), rules: RULES, models }, stats))
+    Ok((
+        MlxCatalog {
+            format: FORMAT,
+            engine: ENGINE.to_string(),
+            rules: RULES,
+            models,
+            external: curated.external.clone(),
+        },
+        stats,
+    ))
 }
 
 /// The JSON of a small file, or nothing when it is not JSON.
@@ -1470,6 +1496,18 @@ mod tests {
         }
     }
 
+    #[test]
+    fn external_cards_are_links_outside_the_installable_list() {
+        let curated = MlxCurated::parse(include_str!("../mlx.toml")).unwrap();
+        let catalog = MlxCatalog::try_from_text(include_str!("../mlx.json")).unwrap();
+        assert_eq!(catalog.external, curated.external);
+        for card in &catalog.external {
+            assert!(curated.exclusions().names(&card.model_name));
+            assert!(!catalog.models.iter().any(|m| m.model_name.eq_ignore_ascii_case(&card.model_name)));
+        }
+        assert_eq!(MlxCatalog::try_from_text(&render(&catalog)).unwrap(), catalog);
+    }
+
     fn curated() -> MlxCurated {
         MlxCurated::parse("model_types = [\"qwen3\", \"llama\"]\nvision_model_types = [\"qwen2_5_vl\", \"qwen3\"]\n")
             .unwrap()
@@ -1865,8 +1903,7 @@ mod tests {
         assert_eq!(all.models.len(), 4, "off by default");
         // A night that does not search the family again carries the last catalog's other quantizations: the floor holds
         // there too.
-        let (carried, _) =
-            build_with(&fake, &curated, &all, &all, false, &kept::today(), &mut |_| {}).unwrap();
+        let (carried, _) = build_with(&fake, &curated, &all, &all, false, &kept::today(), &mut |_| {}).unwrap();
         assert!(!names(&carried).contains(&"o/Big-3bit"), "{:?}", names(&carried));
         assert!(names(&carried).contains(&"o/Big-4bit") && names(&carried).contains(&"q/Pinned-4bit"));
     }

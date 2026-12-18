@@ -759,7 +759,8 @@ fn a_well_formed_model_has_no_problem_and_each_malformation_is_named_and_dropped
         damage(&mut model);
         let problems = model.problems();
         assert!(problems.iter().any(|p| p.contains(needle)), "{needle}: {problems:?}");
-        let mut catalog = Catalog { format: FORMAT, rules: RULES, models: vec![good_model(), model] };
+        let mut catalog =
+            Catalog { format: FORMAT, rules: RULES, external: Vec::new(), models: vec![good_model(), model] };
         catalog.models[0].model_name = "p/ok".into();
         catalog.models[0].developer = "p".into();
         catalog.models[0].quants =
@@ -783,7 +784,7 @@ fn a_model_listed_twice_under_names_that_differ_in_case_is_listed_once() {
     twin.drafts.clear();
     twin.mmproj_models.clear();
     twin.readme.clear();
-    let mut catalog = Catalog { format: FORMAT, rules: RULES, models: vec![good_model(), twin] };
+    let mut catalog = Catalog { format: FORMAT, rules: RULES, external: Vec::new(), models: vec![good_model(), twin] };
     let dropped = catalog.drop_malformed();
     assert_eq!(dropped.len(), 1);
     assert!(dropped[0].1.iter().any(|p| p.contains("twice")));
@@ -1286,4 +1287,16 @@ fn a_pinned_repository_that_was_renamed_is_read_under_its_new_name_and_the_pin_i
     assert!(names(&c).contains(&"new/Clean-GGUF".to_string()));
     assert_eq!(stats.missing_pins.len(), 1);
     assert!(stats.missing_pins[0].1.contains("renamed to new/Clean-GGUF"), "{:?}", stats.missing_pins);
+}
+
+#[test]
+fn external_gguf_links_are_not_downloads() {
+    let curated = Curated::parse(include_str!("../curated.toml")).unwrap();
+    let catalog = Catalog::from_text(include_str!("../catalog.json"));
+    assert_eq!(catalog.external, curated.external);
+    for card in &catalog.external {
+        assert!(curated.exclusions().names(&card.model_name));
+        assert!(!catalog.models.iter().any(|m| m.model_name.eq_ignore_ascii_case(&card.model_name)));
+    }
+    assert_eq!(Catalog::from_text(&render(&catalog)).external, curated.external);
 }

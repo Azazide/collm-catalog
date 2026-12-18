@@ -12,6 +12,8 @@ use serde::Deserialize;
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Curated {
+    #[serde(default)]
+    pub external: Vec<crate::model::ExternalCard>,
     /// The catalog holds at most this many models.
     #[serde(default = "default_max_models")]
     pub max_models: usize,
@@ -77,6 +79,7 @@ impl Default for Curated {
             exclude_name_words: Vec::new(),
             exclude_architectures: Vec::new(),
             exclude_repos: Vec::new(),
+            external: Vec::new(),
             exclude_code: false,
             exclude_pickle: false,
             exclude_unverified: false,
@@ -89,8 +92,15 @@ impl Default for Curated {
 
 impl Curated {
     pub fn parse(text: &str) -> Result<Curated, String> {
-        let curated: Curated = toml::from_str(text).map_err(|e| format!("curated.toml: {e}"))?;
+        let mut curated: Curated = toml::from_str(text).map_err(|e| format!("curated.toml: {e}"))?;
         check_repos("curated.toml", &curated.exclude_repos)?;
+        crate::model::exclude_external(
+            &curated.external,
+            &curated.pinned,
+            &mut curated.exclude_repos,
+            Default::default(),
+            &["llama.cpp"],
+        )?;
         Ok(curated)
     }
 

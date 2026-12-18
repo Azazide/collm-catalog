@@ -137,6 +137,52 @@ pub fn carry<M: Clone>(
     (models.iter().filter(|m| !again.covers(architecture(m))).cloned().collect(), warnings)
 }
 
+/// A Hugging Face link for a model requiring an external runtime.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExternalCard {
+    pub runtime: String,
+    pub display_name: String,
+    pub model_name: String,
+    pub base_model: String,
+    pub description: String,
+    pub architecture: String,
+    pub capabilities: Vec<String>,
+}
+
+pub(crate) fn exclude_external(
+    cards: &[ExternalCard],
+    pinned: &[String],
+    excluded: &mut Vec<String>,
+    mut seen: std::collections::HashSet<String>,
+    runtimes: &[&str],
+) -> Result<(), String> {
+    for card in cards {
+        let repo = &card.model_name;
+        if !is_repo_id(repo)
+            || card.display_name.trim().is_empty()
+            || !is_repo_id(&card.base_model)
+            || !runtimes.contains(&card.runtime.as_str())
+            || !seen.insert(repo.to_lowercase())
+            || pinned.iter().any(|id| id.eq_ignore_ascii_case(repo))
+        {
+            return Err(format!("invalid or conflicting external card {repo}"));
+        }
+        // Do not offer a partial or unsupported download when the same repository turns up in discovery.
+        excluded.push(repo.clone());
+    }
+    Ok(())
+}
+
+pub(crate) fn finish_json(out: &mut String, cards: &[ExternalCard]) {
+    out.push(']');
+    if !cards.is_empty() {
+        out.push_str(",\"external\":");
+        out.push_str(&serde_json::to_string(cards).expect("external cards serialize"));
+    }
+    out.push_str("}\n");
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Catalog {
     pub format: u32,
@@ -144,11 +190,13 @@ pub struct Catalog {
     #[serde(default)]
     pub rules: u32,
     pub models: Vec<Model>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub external: Vec<ExternalCard>,
 }
 
 impl Catalog {
     pub fn empty() -> Self {
-        Catalog { format: FORMAT, rules: RULES, models: Vec::new() }
+        Catalog { format: FORMAT, rules: RULES, models: Vec::new(), external: Vec::new() }
     }
 
     /// What the next run starts from: this catalog's models, less those to be read again: every one
@@ -450,7 +498,7 @@ pub fn render(catalog: &Catalog) -> String {
         out.push_str(&serde_json::to_string(model).expect("a model serializes"));
         out.push_str(if i + 1 < catalog.models.len() { ",\n" } else { "\n" });
     }
-    out.push_str("]}\n");
+    finish_json(&mut out, &catalog.external);
     out
 }
 
