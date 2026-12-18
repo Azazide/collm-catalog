@@ -60,3 +60,12 @@ Flags: `--curated FILE`, `--refresh` (read everything again), `--force` (write e
 ## License
 
 [AGPL-3.0](LICENSE). Listed models keep their authors' licenses (`license`).
+
+### Publishing from GitHub Actions
+
+The release build includes `publish-catalog`. Run it from the repository root with
+`GITHUB_REPOSITORY` and `GITHUB_TOKEN` set, for example
+`./target/release/publish-catalog "Update catalog" catalog.json`.
+It accepts only `catalog.json` and `mlx.json`. Each push uses the latest main tree and a temporary
+Git index, preserving the original checkout for the second build. If generator files changed since
+checkout, the update waits for the next run. A refused push is retried up to twice.

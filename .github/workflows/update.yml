@@ -64,7 +64,7 @@ jobs:
         if: steps.gguf.outcome == 'success'
         env:
           GITHUB_TOKEN: ${{ github.token }}
-        run: scripts/publish-catalog.sh "Update catalog" catalog.json
+        run: ./target/release/publish-catalog "Update catalog" catalog.json
 
       # The MLX build's catalog, from mlx.toml.
       - name: Build the MLX catalog
@@ -83,7 +83,7 @@ jobs:
         if: steps.mlx.outcome == 'success'
         env:
           GITHUB_TOKEN: ${{ github.token }}
-        run: scripts/publish-catalog.sh "Update MLX catalog" mlx.json
+        run: ./target/release/publish-catalog "Update MLX catalog" mlx.json
 
       # A catalog that could not be built is left as it was, and the job says so: a green job would hide a file that grows stale.
       - name: Fail if a catalog could not be built
